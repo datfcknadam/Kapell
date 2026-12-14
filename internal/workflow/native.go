@@ -102,6 +102,10 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 		a := domain.Attempt{Step: 0, Kind: t.Kind, Provider: chatGPTPlan, Model: nativeModel, Effort: nativeEffort, Transport: "responses",
 			Reason: "explicit native mode, economy and low effort", Status: "running", Started: time.Now(), QuotaBefore: &quota,
 			Before: fingerprint, ContextBytes: len(prompt), EstimatedInput: estimated}
+		if budget := t.Native.PromptBudget; budget != nil {
+			copy := *budget
+			a.PromptBudget = &copy
+		}
 		t.Attempts = append(t.Attempts, a)
 		if err := save(); err != nil {
 			return response, err
@@ -110,6 +114,10 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 		a.DurationMS = time.Since(a.Started).Milliseconds()
 		a.ReportedModel, a.ReportedEffort, a.Usage = response.Model, response.Effort, response.Usage
 		a.Authorization, a.TerminalEvent = response.Authorization, response.TerminalEvent
+		if a.PromptBudget != nil {
+			a.PromptBudget.ActualInput, a.PromptBudget.ActualOutput = response.Usage.Input, response.Usage.Output
+			t.Native.PromptBudget = a.PromptBudget
+		}
 		a.Status = "succeeded"
 		after := provider.Quota(ctx)
 		if after.State == "" {
@@ -145,8 +153,14 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 	state, message, err := native.Run(ctx, t, native.Loop{Infer: infer, Save: save, StateDir: e.Dir, Validate: func(ctx context.Context) domain.Result {
 		return checks(ctx, t, t.Config.Workflow[1])
 	}})
+	remaining := max(0, min(t.Config.Resources.MaxTurns, t.Config.Native.Execution.Turns)-len(t.Attempts))
+	t.Native.RemainingTurns = &remaining
 	var pause nativePause
 	if errors.As(err, &pause) {
+		t.Native.Diagnosis = pause.reason
+		if snap, snapErr := workspace.Changes(ctx, t.Worktree, t.Revision, true); snapErr == nil {
+			t.Native.FailureDiff = snap.Diff
+		}
 		return pause.state, pause.reason, nil
 	}
 	if state == "waiting_for_user" && t.Native.Escalation != "" {

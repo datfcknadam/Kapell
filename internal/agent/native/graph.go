@@ -379,8 +379,7 @@ func (g *symbolGraph) evidence(d *declaration, full bool, reason string, require
 		required: required, symbol: d.name, reason: reason}
 }
 
-func (r *repository) graphContext(ctx context.Context, objective string) ([]fragment, []domain.NativeContextDecision) {
-	defer benchtrace.Start("symbol_dependency_graph")()
+func (r *repository) newGraph(ctx context.Context) *symbolGraph {
 	g := &symbolGraph{r: r, ctx: ctx, fset: token.NewFileSet(), files: map[string]*sourceFile{},
 		packages: map[string]*sourcePackage{}, nodes: map[token.Pos]*declaration{}, fields: map[ast.Node]map[string]bool{}}
 	if text, err := r.read("go.mod"); err == nil {
@@ -391,6 +390,13 @@ func (r *repository) graphContext(ctx context.Context, objective string) ([]frag
 			}
 		}
 	}
+
+	return g
+}
+
+func (r *repository) graphContext(ctx context.Context, objective string) ([]fragment, []domain.NativeContextDecision) {
+	defer benchtrace.Start("symbol_dependency_graph")()
+	g := r.newGraph(ctx)
 
 	var terms, plain []string
 	for _, word := range graphName.FindAllString(objective, -1) {
@@ -562,3 +568,61 @@ func (r *repository) graphContext(ctx context.Context, objective string) ([]frag
 }
 
 func exactEvidence(text string) bool { return workspace.Clean(text) == text }
+
+func (r *repository) symbolTool(ctx context.Context, req domain.NativeRequest) (fragment, error) {
+	f := fragment{path: req.Path, symbol: req.Symbol}
+	g := r.newGraph(ctx)
+	names := []string{req.Path}
+	if req.Type == "find_symbol" {
+		names = r.search(ctx, simpleName(req.Symbol))
+	}
+	if len(names) > 32 {
+		return f, fmt.Errorf("too many symbol candidates; specify the Go file")
+	}
+	var matches []*declaration
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		if source := g.file(name); source != nil {
+			for _, d := range g.declarations(source) {
+				if d.name == req.Symbol || simpleName(d.name) == req.Symbol {
+					matches = append(matches, d)
+				}
+			}
+		}
+	}
+	if len(matches) != 1 {
+		return f, fmt.Errorf("symbol has %d matches; give the exact file and qualified name", len(matches))
+	}
+	target := matches[0]
+	switch req.Type {
+	case "read_type":
+		if d, ok := target.node.(*ast.GenDecl); !ok || d.Tok != token.TYPE {
+			return f, fmt.Errorf("requested symbol is not a Go type")
+		}
+	case "read_signature":
+		if _, ok := target.node.(*ast.FuncDecl); !ok {
+			return f, fmt.Errorf("requested symbol is not a Go function or method")
+		}
+	case "related_tests":
+		p := g.packageAt(path.Dir(target.file.name), target.file.ast.Name.Name)
+		if p == nil {
+			return f, fmt.Errorf("cannot inspect target package")
+		}
+		var names []string
+		for _, d := range p.nodes {
+			if strings.HasSuffix(d.file.name, "_test.go") && strings.HasPrefix(d.name, "Test") &&
+				(strings.Contains(d.name, simpleName(target.name)) ||
+					slices.ContainsFunc(g.dependencies(p, d, false), func(e dependency) bool { return e.decl == target })) {
+				names = append(names, d.file.name+":"+d.name)
+			}
+		}
+		f.text = strings.Join(names, "\n")
+		if f.text == "" {
+			f.text = "No related tests in the package."
+		}
+		return f, nil
+	}
+	return g.evidence(target, req.Type != "read_signature", "requested "+req.Type, true), nil
+}

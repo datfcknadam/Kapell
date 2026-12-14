@@ -5,6 +5,8 @@ resources:
   max_effort: medium
   max_seconds: 900
 routing:
+  native_first: false
+  normalize_go: false
   policy: economy
   allow_premium_models: false
   allow_premium_fallback: false

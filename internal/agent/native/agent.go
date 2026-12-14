@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +30,9 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 	}
 	stop := func(reason string) (string, string, error) {
 		state.Escalation = workspace.Limit(workspace.Clean(reason), 600)
+		if snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true); err == nil {
+			state.FailureDiff = snap.Diff
+		}
 		return "waiting_for_user", state.Escalation, nil
 	}
 	repair := func(reason string) bool {
@@ -99,6 +101,7 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 			continue
 		}
 		if len(t.Attempts) >= min(cfg.Execution.Turns, t.Config.Resources.MaxTurns) {
+			_, _, _ = stop("native provider turn budget exhausted")
 			return "waiting_for_budget", "native provider turn budget exhausted", nil
 		}
 		endContext := benchtrace.Start("context_preparation")
@@ -165,6 +168,7 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 		switch a.Action {
 		case "request_context":
 			state.Requests = a.Requests
+			state.ContextRequests += len(a.Requests)
 			benchtrace.Emit("request_context", len(a.Requests))
 		case "edit", "apply_patch":
 			endEdit := benchtrace.Start("apply_patch")
@@ -214,9 +218,22 @@ func applyAction(ctx context.Context, t *domain.Task, cfg domain.NativeConfig, a
 	if err != nil {
 		return err
 	}
+	raw := slices.Clone(files)
 	if files, err = formatEdits(files); err != nil {
 		return err
 	}
+	record := &domain.Normalization{OriginalFingerprint: state.Fingerprint}
+	if record.OriginalDiff, err = stagedDiff(ctx, raw); err != nil {
+		return err
+	}
+	for _, final := range files {
+		for _, original := range raw {
+			if final.name == original.name && final.text != original.text {
+				record.FormattedFiles = append(record.FormattedFiles, final.name)
+			}
+		}
+	}
+
 	var base workspace.Snapshot
 	verify := func() error {
 		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
@@ -230,18 +247,10 @@ func applyAction(ctx context.Context, t *domain.Task, cfg domain.NativeConfig, a
 		return nil
 	}
 	return r.publish(ctx, files, verify, func() error {
-		if _, err := workspace.Git(ctx, t.Worktree, "diff", "--check", "--no-ext-diff", t.Revision, "--"); err != nil {
-			return fmt.Errorf("git diff --check: %w", err)
+		if err := workspace.CheckDiff(ctx, t.Worktree, t.Revision); err != nil {
+			return err
 		}
-		for _, f := range files {
-			if f.create {
-				report, err := workspace.Check(ctx, t.Worktree, []string{"git", "-c", "core.hooksPath=" + os.DevNull, "diff", "--no-index", "--no-ext-diff", "--check", "--", os.DevNull, f.name})
-				if err != nil && report != "git: exit status 1\n" {
-					return fmt.Errorf("%s: git diff --check: %s", f.name, strings.TrimSpace(report))
-				}
-			}
-		}
-		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true)
 		if err != nil {
 			return err
 		}
@@ -258,6 +267,8 @@ func applyAction(ctx context.Context, t *domain.Task, cfg domain.NativeConfig, a
 			}
 		}
 		oldState := *state
+		record.NormalizedDiff, record.Fingerprint = snap.Diff, snap.Fingerprint
+		state.Normalization = record
 		state.Modified = slices.Clone(state.Modified)
 		for _, f := range files {
 			if !slices.Contains(state.Modified, f.name) {
@@ -296,6 +307,18 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 			fragments = append(fragments, fragment{path: name, text: workspace.Clean(text), required: true, reason: "repository instructions"})
 		}
 	}
+	s.Tools["list_files"]++
+	s.Tools["search_text"]++
+	graph, notes := r.graphContext(ctx, t.Handoff.Objective)
+	s.ContextDecisions = notes
+	if len(graph) == 0 && len(notes) == 0 {
+		graph = r.initial(ctx, t.Handoff.Objective, t.Revision, snap)
+	}
+	for _, f := range graph {
+		if f.required || len(s.Requests) == 0 {
+			fragments = append(fragments, f)
+		}
+	}
 	if len(s.Requests) > 0 {
 		added := 0
 		for _, req := range s.Requests {
@@ -311,6 +334,12 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 				f = fragment{path: req.Path, symbol: req.Symbol, text: err.Error()}
 			}
 			f.reason, f.required = "requested "+req.Type, true
+			if f.fingerprint != "" && slices.ContainsFunc(fragments, func(existing fragment) bool {
+				return existing.path == f.path && existing.fingerprint == f.fingerprint &&
+					(existing.text == f.text || (existing.symbol != "" && existing.symbol == f.symbol && !existing.signature))
+			}) {
+				f = fragment{text: "Requested declaration is already present in the mandatory context.", reason: f.reason, required: true}
+			}
 			if f.fingerprint == "" {
 				f.text = workspace.Limit(workspace.Clean(f.text), 2400)
 			}
@@ -322,15 +351,6 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 		if added == 0 {
 			return "", errors.New("native requested only previously delivered context")
 		}
-	} else {
-		s.Tools["list_files"]++
-		s.Tools["search_text"]++
-		graph, notes := r.graphContext(ctx, t.Handoff.Objective)
-		s.ContextDecisions = notes
-		if len(graph) == 0 && len(notes) == 0 {
-			graph = r.initial(ctx, t.Handoff.Objective, t.Revision, snap)
-		}
-		fragments = append(fragments, graph...)
 	}
 	endAssembly := benchtrace.Start("assemble_context")
 	defer endAssembly()
@@ -409,8 +429,8 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 			blocking = fmt.Sprintf("%s %s: %s", f.path, f.symbol, decision.Reason)
 		}
 	}
-	s.PromptBudget = &domain.NativePromptBudget{EstimatedPrompt: estimatedPrompt(prompt), InputHeadroom: inputEnvelopeHeadroom,
-		Total: estimate(prompt), Required: estimate(requiredPrompt.String())}
+	budget := promptBudget(prompt, estimate(requiredPrompt.String()))
+	s.PromptBudget = &budget
 	if benchtrace.Enabled {
 		r.reportContext(prompt, sent)
 	}

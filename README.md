@@ -132,3 +132,25 @@ Astra доступна только при явном выборе slug для �
 ## R16 · Native Agent
 
 Ручной режим `kapell run --mode native` выполняет небольшие изменения через существующий SIWC и локальный поиск контекста. Kapell проверяет патчи и запускает настроенные тесты в отдельном worktree. [Запуск и лимиты](docs/NATIVE_AGENT.md) · [Документация SIWC](docs/NATIVE_AGENT_RESEARCH.md)
+
+## R17 · Экспериментальный Native-first
+
+Сборку R17 устанавливайте под отдельным именем. Стабильная R15 и каталоги её состояния могут использоваться параллельно.
+
+```bash
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$HOME/.kapell-r17-rc/kapell-r17" "$HOME/.local/bin/kapell-r17"
+kapell-r17 --state-dir "$HOME/.kapell-r17" init
+```
+
+В собственном конфиге R17 установите `routing.native_first: true`, `routing.policy: economy` и при необходимости `routing.normalize_go: true`. Укажите доверенные команды в `checks`, например `[go, test, -count=1, ./...]`. Оба экспериментальных переключателя выключены по умолчанию. При необходимости отдельно авторизуйте SIWC через `kapell-r17 --state-dir "$HOME/.kapell-r17" auth login chatgpt`.
+
+Из директории проекта:
+
+```bash
+kapell-r17 --state-dir "$HOME/.kapell-r17" route explain "Fix validation in CreateTransport"
+kapell-r17 --state-dir "$HOME/.kapell-r17" run --mode auto "Fix validation in CreateTransport"
+kapell-r17 --state-dir "$HOME/.kapell-r17" stats
+```
+
+Задача получает отдельный Git worktree из зафиксированного HEAD. Незакоммиченные правки основной рабочей копии сохраняются на месте. Для результата используйте `review diff ID`, затем `review accept ID FINGERPRINT` или `review reject ID`. Для незавершённых задач доступны `status ID`, `cancel ID` и `resume ID`. [Режимы и ограничения](docs/NATIVE_AGENT.md#r17--native-first)

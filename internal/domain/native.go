@@ -57,6 +57,13 @@ func (c NativeConfig) Validate() error {
 }
 
 type NativePromptBudget struct {
+	RawBytes        int    `json:"raw_request_bytes,omitempty"`
+	SerializedBytes int    `json:"serialized_request_bytes,omitempty"`
+	UpperBound      int    `json:"conservative_input_upper_bound,omitempty"`
+	ActualInput     *int64 `json:"actual_input_tokens,omitempty"`
+	ActualOutput    *int64 `json:"actual_output_tokens,omitempty"`
+	Method          string `json:"estimation_method,omitempty"`
+
 	EstimatedPrompt int `json:"estimated_prompt_tokens"`
 	InputHeadroom   int `json:"input_envelope_headroom"`
 	ReservedOutput  int `json:"reserved_output_tokens"`
@@ -65,6 +72,10 @@ type NativePromptBudget struct {
 }
 
 type NativeState struct {
+	Normalization      *Normalization          `json:"normalization,omitempty"`
+	ContextRequests    int                     `json:"context_requests,omitempty"`
+	RemainingTurns     *int                    `json:"remaining_provider_turns,omitempty"`
+	FailureDiff        string                  `json:"failure_diff,omitempty"`
 	PromptBudget       *NativePromptBudget     `json:"prompt_budget,omitempty"`
 	Diagnostics        []NativeDiagnostic      `json:"diagnostics,omitempty"`
 	ContextDecisions   []NativeContextDecision `json:"context_decisions,omitempty"`
@@ -116,4 +127,22 @@ type NativeContextDecision struct {
 	Required bool   `json:"required"`
 	Included bool   `json:"included"`
 	Bytes    int    `json:"bytes,omitempty"`
+}
+
+type NativeEligibility struct {
+	Eligible        bool                `json:"eligible"`
+	Reasons         []string            `json:"rejection_reasons"`
+	ContextComplete bool                `json:"context_complete"`
+	Targets         []string            `json:"targets,omitempty"`
+	Files           []string            `json:"files,omitempty"`
+	Budget          *NativePromptBudget `json:"budget,omitempty"`
+	Capabilities    []string            `json:"capabilities"`
+}
+
+type Normalization struct {
+	OriginalDiff        string   `json:"original_diff"`
+	NormalizedDiff      string   `json:"normalized_diff"`
+	OriginalFingerprint string   `json:"original_fingerprint,omitempty"`
+	Fingerprint         string   `json:"fingerprint,omitempty"`
+	FormattedFiles      []string `json:"formatted_files,omitempty"`
 }

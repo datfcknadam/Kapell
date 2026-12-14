@@ -401,33 +401,8 @@ func (r *repository) tool(ctx context.Context, req domain.NativeRequest, snap wo
 			return f, err
 		}
 		f.text, f.fingerprint = text, digest(text)
-	case "read_symbol", "find_symbol":
-		names := []string{req.Path}
-		if req.Type == "find_symbol" {
-			symbol := req.Symbol
-			if i := strings.LastIndex(symbol, "."); i >= 0 {
-				symbol = symbol[i+1:]
-			}
-			names = r.search(ctx, symbol)
-		}
-		for _, name := range names[:min(len(names), 32)] {
-			if !strings.HasSuffix(name, ".go") {
-				continue
-			}
-			text, err := r.read(name)
-			if err != nil {
-				continue
-			}
-			syms, imports := r.index(name, text)
-			for _, sym := range syms {
-				if req.Symbol == sym.name {
-					f.path = name
-					f.text, f.fingerprint, f.symbol = imports+"\n\n"+sym.source, digest(text), req.Symbol
-					return f, nil
-				}
-			}
-		}
-		return f, errors.New("symbol not found")
+	case "read_symbol", "find_symbol", "read_signature", "read_type", "related_tests":
+		return r.symbolTool(ctx, req)
 	}
 	if f.text == "" {
 		f.text = "No matches."
@@ -435,15 +410,15 @@ func (r *repository) tool(ctx context.Context, req domain.NativeRequest, snap wo
 	return f, nil
 }
 
-// One UTF-8/JSON byte per estimated token plus request-envelope headroom.
-// Actual token counts come from SIWC usage.
+// Legacy conservative admission ceiling. This measures a JSON string plus
+// headroom. It is not the token estimator or a guarantee about server usage.
 func estimate(prompt string) int {
-	return estimatedPrompt(prompt) + inputEnvelopeHeadroom
+	return serializedPromptBytes(prompt) + inputEnvelopeHeadroom
 }
 
 const inputEnvelopeHeadroom = 128
 
-func estimatedPrompt(prompt string) int {
+func serializedPromptBytes(prompt string) int {
 	b, _ := json.Marshal(prompt)
 	return len(b)
 }

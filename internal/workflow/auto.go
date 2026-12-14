@@ -29,7 +29,7 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 		return domain.Task{}, err
 	}
 	cfg.Resources = defaultResources().With(cfg.Resources)
-	if cfg.Execution == domain.ExecutionNative {
+	if cfg.Execution == domain.ExecutionNative || activeNativeFirst(cfg) {
 		nativeCfg := domain.NativeConfig{}
 		if cfg.Native != nil {
 			nativeCfg = *cfg.Native
@@ -38,12 +38,11 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 		if err := nativeCfg.Validate(); err != nil {
 			return domain.Task{}, err
 		}
-		if nativeCfg.Enabled != nil && !*nativeCfg.Enabled {
+		if cfg.Execution == domain.ExecutionNative && nativeCfg.Enabled != nil && !*nativeCfg.Enabled {
 			return domain.Task{}, errors.New("native mode is disabled by configuration")
 		}
 		cfg.Native = &nativeCfg
-		cfg.Resources.MaxTurns = min(cfg.Resources.MaxTurns, nativeCfg.Execution.Turns)
-		cfg.Routing.Policy, cfg.Routing.AllowPremiumModels, cfg.Routing.AllowPremiumFallback = "economy", false, false
+
 	}
 	if err := cfg.Execution.Validate(); err != nil {
 		return domain.Task{}, err
@@ -60,6 +59,10 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models)
 	if err != nil {
 		return domain.Task{}, err
+	}
+	if turn.Mode == domain.ExecutionNative {
+		cfg.Resources.MaxTurns = min(cfg.Resources.MaxTurns, cfg.Native.Execution.Turns)
+		cfg.Routing.Policy, cfg.Routing.AllowPremiumModels, cfg.Routing.AllowPremiumFallback = "economy", false, false
 	}
 	cfg.Workflow = steps
 	if root != "" || (turn.Mode == domain.ExecutionFast && (kind == "architecture" || kind == "code_review")) {
@@ -140,6 +143,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return err
 	}
 	cfg := t.Config
+	cfg.Routing.NativeFirst = false
 	if models.Mode != "" {
 		cfg.Execution = models.Mode
 	}

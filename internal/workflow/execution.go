@@ -51,13 +51,25 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		turn.WriteModel = nativeModel
 	}
 	if turn.Mode != domain.ExecutionFast {
-		if len(cfg.Checks) == 0 {
+		if len(cfg.Checks) == 0 && !activeNativeFirst(cfg) {
 			return turn, 0, nil, fmt.Errorf("code changes require configured local checks")
 		}
 		if revision != "" {
 			files, err := requestedFiles(ctx, repo, revision, objective)
 			if err != nil {
 				return turn, 0, nil, err
+			}
+			if activeNativeFirst(cfg) {
+				eligibility := nativeEligibility(ctx, repo, revision, objective, cfg, files, models)
+				turn.Eligibility, turn.ScopeCheck = &eligibility, false
+				switch {
+				case objectivelyDeep(review, files, objective):
+					turn.Mode, turn.Reason = domain.ExecutionDeep, "cross-component or high-risk change needs deliberate review"
+				case eligibility.Eligible:
+					turn.Mode, turn.WriteModel, turn.Reason = domain.ExecutionNative, nativeModel, "native-first eligibility passed"
+				default:
+					turn.Mode, turn.Reason = domain.ExecutionDirect, "native-first eligibility rejected: "+strings.Join(eligibility.Reasons, "; ")
+				}
 			}
 			turn.ScopeFiles, turn.ScopeComponents = len(files), componentCount(files)
 			if turn.Mode == domain.ExecutionNative && (turn.ScopeComponents > 1 || turn.ScopeFiles > cfg.Native.Execution.Files) {

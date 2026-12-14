@@ -150,16 +150,17 @@ type Exchange struct {
 }
 
 type Turn struct {
-	ReviewModel     string        `json:"review_model,omitempty"`
-	WriteModel      string        `json:"write_model,omitempty"`
-	Mode            ExecutionMode `json:"execution_mode,omitempty"`
-	ScopeFiles      int           `json:"scope_files,omitempty"`
-	ScopeComponents int           `json:"scope_components,omitempty"`
-	ScopeCheck      bool          `json:"scope_check,omitempty"`
-	Reason          string        `json:"route_reason,omitempty"`
-	Start           int           `json:"start"`
-	Objective       string        `json:"objective"`
-	Kind            string        `json:"kind"`
+	Eligibility     *NativeEligibility `json:"native_eligibility,omitempty"`
+	ReviewModel     string             `json:"review_model,omitempty"`
+	WriteModel      string             `json:"write_model,omitempty"`
+	Mode            ExecutionMode      `json:"execution_mode,omitempty"`
+	ScopeFiles      int                `json:"scope_files,omitempty"`
+	ScopeComponents int                `json:"scope_components,omitempty"`
+	ScopeCheck      bool               `json:"scope_check,omitempty"`
+	Reason          string             `json:"route_reason,omitempty"`
+	Start           int                `json:"start"`
+	Objective       string             `json:"objective"`
+	Kind            string             `json:"kind"`
 }
 
 type Handoff struct {
@@ -194,42 +195,44 @@ type Usage struct {
 }
 
 type Attempt struct {
-	EstimatedInput int       `json:"estimated_input_tokens,omitempty"`
-	Validation     *bool     `json:"validation_passed,omitempty"`
-	Kind           string    `json:"kind,omitempty"`
-	Authorization  string    `json:"authorization,omitempty"`
-	TerminalEvent  string    `json:"terminal_event,omitempty"`
-	QuotaBefore    *Quota    `json:"quota_before,omitempty"`
-	QuotaAfter     *Quota    `json:"quota_after,omitempty"`
-	ReportedEffort string    `json:"reported_effort,omitempty"`
-	ReportedModel  string    `json:"reported_model,omitempty"`
-	Transport      string    `json:"transport,omitempty"`
-	SessionReused  bool      `json:"session_reused"`
-	ContextBytes   int       `json:"context_bytes,omitempty"`
-	Reservation    int64     `json:"reserved_microusd,omitempty"`
-	Feedback       string    `json:"feedback,omitempty"`
-	Step           int       `json:"step"`
-	Provider       string    `json:"provider"`
-	Model          string    `json:"model"`
-	Effort         string    `json:"effort,omitempty"`
-	Reason         string    `json:"reason"`
-	Session        string    `json:"session,omitempty"`
-	Status         string    `json:"status"`
-	Started        time.Time `json:"started"`
-	DurationMS     int64     `json:"duration_ms"`
-	Usage          Usage     `json:"usage"`
-	Before         string    `json:"before,omitempty"`
-	After          string    `json:"after,omitempty"`
-	Failure        string    `json:"failure,omitempty"`
+	PromptBudget   *NativePromptBudget `json:"prompt_budget,omitempty"`
+	EstimatedInput int                 `json:"estimated_input_tokens,omitempty"`
+	Validation     *bool               `json:"validation_passed,omitempty"`
+	Kind           string              `json:"kind,omitempty"`
+	Authorization  string              `json:"authorization,omitempty"`
+	TerminalEvent  string              `json:"terminal_event,omitempty"`
+	QuotaBefore    *Quota              `json:"quota_before,omitempty"`
+	QuotaAfter     *Quota              `json:"quota_after,omitempty"`
+	ReportedEffort string              `json:"reported_effort,omitempty"`
+	ReportedModel  string              `json:"reported_model,omitempty"`
+	Transport      string              `json:"transport,omitempty"`
+	SessionReused  bool                `json:"session_reused"`
+	ContextBytes   int                 `json:"context_bytes,omitempty"`
+	Reservation    int64               `json:"reserved_microusd,omitempty"`
+	Feedback       string              `json:"feedback,omitempty"`
+	Step           int                 `json:"step"`
+	Provider       string              `json:"provider"`
+	Model          string              `json:"model"`
+	Effort         string              `json:"effort,omitempty"`
+	Reason         string              `json:"reason"`
+	Session        string              `json:"session,omitempty"`
+	Status         string              `json:"status"`
+	Started        time.Time           `json:"started"`
+	DurationMS     int64               `json:"duration_ms"`
+	Usage          Usage               `json:"usage"`
+	Before         string              `json:"before,omitempty"`
+	After          string              `json:"after,omitempty"`
+	Failure        string              `json:"failure,omitempty"`
 }
 
 type Result struct {
-	CheckFailure string `json:"check_failure,omitempty"`
-	DurationMS   int64  `json:"duration_ms,omitempty"`
-	Skipped      bool   `json:"skipped,omitempty"`
-	Fingerprint  string `json:"fingerprint,omitempty"`
-	Text         string `json:"text,omitempty"`
-	Passed       bool   `json:"passed"`
+	Normalization *Normalization `json:"normalization,omitempty"`
+	CheckFailure  string         `json:"check_failure,omitempty"`
+	DurationMS    int64          `json:"duration_ms,omitempty"`
+	Skipped       bool           `json:"skipped,omitempty"`
+	Fingerprint   string         `json:"fingerprint,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	Passed        bool           `json:"passed"`
 }
 
 type Event struct {

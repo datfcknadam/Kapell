@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"kapell/internal/agent/native"
 	"kapell/internal/benchtrace"
 	"kapell/internal/domain"
 	"kapell/internal/providers"
@@ -691,14 +692,30 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 		}
 	}
 	r := domain.Result{Passed: t.SelfHosting || len(t.Config.Checks) > 0}
-	before, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	before, err := workspace.Changes(ctx, t.Worktree, t.Revision, t.Config.Routing.NormalizeGo)
 	if err != nil {
 		return domain.Result{Text: "Could not inspect changes before validation: " + err.Error(), CheckFailure: "unavailable"}
 	}
-	if _, err := workspace.Git(ctx, t.Worktree, "diff", "--check", "--no-ext-diff", t.Revision, "--"); err != nil {
+	if t.Native != nil && !t.Native.Escalated {
+		r.Normalization = t.Native.Normalization
+	} else if t.Config.Routing.NormalizeGo {
+		r.Normalization, err = native.NormalizeGo(ctx, t, before)
+		if err != nil {
+			r.Passed, r.Text, r.CheckFailure = false, err.Error(), "failed"
+			return r
+		}
+		before.Fingerprint = r.Normalization.Fingerprint
+	}
+	var diffErr error
+	if r.Normalization != nil {
+		diffErr = workspace.CheckDiff(ctx, t.Worktree, t.Revision)
+	} else {
+		_, diffErr = workspace.Git(ctx, t.Worktree, "diff", "--check", "--no-ext-diff", t.Revision, "--")
+	}
+	if diffErr != nil {
 		r.Passed = false
-		r.Text = "git diff --check failed\n"
-		r.CheckFailure = localFailure(err)
+		r.Text = workspace.Clean(diffErr.Error()) + "\n"
+		r.CheckFailure = localFailure(diffErr)
 	}
 
 	if turn := currentTurn(t); turn != nil && turn.Mode != "" {

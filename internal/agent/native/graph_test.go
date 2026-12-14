@@ -56,3 +56,30 @@ func (r result) Value() int { return r.n }
 	}
 	t.Fatal("expected a mandatory budget decision")
 }
+
+func TestProgressiveToolsAndBudgetUnits(t *testing.T) {
+	dir, _, _ := editRepo(t, map[string]string{
+		"go.mod":        "module example.invalid/fixture\n\ngo 1.22\n",
+		"value.go":      "package fixture\ntype Bounds struct{Min int}\nfunc Clamp(n int,b Bounds) int{return max(n,b.Min)}\n",
+		"value_test.go": "package fixture\nimport \"testing\"\nfunc TestClamp(t *testing.T){}\n",
+	})
+	r, err := openRepository(t.Context(), dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.root.Close()
+	for _, tc := range []struct{ kind, symbol, want string }{
+		{"read_signature", "Clamp", "signature only"}, {"read_type", "Bounds", "type Bounds"}, {"related_tests", "Clamp", "value_test.go:TestClamp"},
+	} {
+		got, err := r.symbolTool(t.Context(), domain.NativeRequest{Type: tc.kind, Path: "value.go", Symbol: tc.symbol})
+		if err != nil || !strings.Contains(got.text, tc.want) || tc.kind == "read_signature" && strings.Contains(got.text, "return max(") {
+			t.Fatalf("%s: %+v, %v", tc.kind, got, err)
+		}
+	}
+	prompt := "é ✨ \n< test"
+	b := promptBudget(prompt, 100)
+	if b.RawBytes != len(prompt) || b.SerializedBytes <= b.RawBytes || b.UpperBound != estimate(prompt) ||
+		b.EstimatedPrompt >= b.UpperBound || b.ReservedOutput != 0 || b.ActualInput != nil {
+		t.Fatalf("mixed budget units: %+v", b)
+	}
+}

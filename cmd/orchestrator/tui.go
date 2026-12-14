@@ -293,6 +293,15 @@ func buildFrame(tasks []domain.Task, index int, view string) string {
 		if len(t.Turns) > 0 {
 			turn := t.Turns[len(t.Turns)-1]
 			line("Mode %s · %s", known(string(turn.Mode)), termText(turn.Reason, 160))
+			if n := turn.Eligibility; n != nil {
+				line("Native eligible %t · required context complete %t", n.Eligible, n.ContextComplete)
+				if len(n.Targets) > 0 {
+					line("Targets %s", termText(strings.Join(n.Targets, ", "), 140))
+				}
+				if b := n.Budget; b != nil {
+					line("Input estimate ~%d · local upper bound %d · required %d", b.EstimatedPrompt, b.UpperBound, b.Required)
+				}
+			}
 		}
 		if len(t.Escalations) > 0 {
 			line("Escalation · %s", termText(t.Escalations[len(t.Escalations)-1].Reason, 160))

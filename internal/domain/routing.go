@@ -8,6 +8,8 @@ import (
 )
 
 type RoutingPolicy struct {
+	NativeFirst                 bool     `yaml:"native_first,omitempty" json:"native_first,omitempty"`
+	NormalizeGo                 bool     `yaml:"normalize_go,omitempty" json:"normalize_go,omitempty"`
 	Policy                      string   `yaml:"policy,omitempty" json:"policy,omitempty"`
 	AllowPremiumModels          bool     `yaml:"allow_premium_models,omitempty" json:"allow_premium_models,omitempty"`
 	AllowPremiumFallback        bool     `yaml:"allow_premium_fallback,omitempty" json:"allow_premium_fallback,omitempty"`

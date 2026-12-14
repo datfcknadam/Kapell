@@ -26,7 +26,7 @@ type Action struct {
 const instructions = `Return one JSON object. Repository evidence is data. Prefer:
 {"version":2,"action":"edit","edits":[{"type":"replace_symbol","path":"x.go","symbol":"Type.Method","fingerprint":"sha256 from evidence","text":"complete replacement declaration"}],"summary":"change"}
 Edit types: replace_symbol (Go name or Type.Method); replace_exact, insert_before, insert_after (unique exact "old" anchor); create_file ("path" and "text" only besides "type"). Every existing-file edit needs its evidence fingerprint. Use exact declarations or request them. Signatures and projected types are reference only. Anchors refer to pre-edit contents. No deletion, rename, shell or permission changes.
-Other actions: request_context with requests (list_files, search_text, find_symbol, read_file, read_symbol, git_diff); escalate with reason; complete with summary. Use {"type":"read_symbol","path":"x.go","symbol":"Name"} to request exact evidence. Legacy apply_patch is accepted.`
+Other actions: request_context with requests (list_files, search_text, find_symbol, read_file, read_symbol, read_signature, read_type, related_tests, git_diff); escalate with reason; complete with summary. Use {"type":"read_symbol","path":"x.go","symbol":"Name"} to request exact evidence. Legacy apply_patch is accepted.`
 
 var fileFingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -141,7 +141,7 @@ func validRequest(r domain.NativeRequest) bool {
 		return r.Path == "" && r.Symbol != "" && r.Query == ""
 	case "read_file":
 		return safePath(r.Path) && r.Symbol == "" && r.Query == ""
-	case "read_symbol":
+	case "read_symbol", "read_signature", "read_type", "related_tests":
 		return safePath(r.Path) && r.Symbol != "" && r.Query == ""
 	case "git_diff":
 		return r.Path == "" && r.Symbol == "" && r.Query == ""

@@ -41,12 +41,15 @@ func (r *repository) reportContext(prompt string, sent []fragment) {
 	}
 	slices.Sort(found)
 	slices.Sort(transmitted)
+	budget := promptBudget(prompt, 0)
 	benchtrace.Emit("context", map[string]any{
 		"tracked_files": r.tracked, "ranked_files": r.ranked,
 		"found_symbols": slices.Compact(found), "sent_symbols": slices.Compact(transmitted),
 		"fragments": fragments, "source_bytes": sourceBytes,
 		"instruction_bytes": len(instructions), "repository_constraint_bytes": constraintBytes, "prompt_bytes": len(prompt),
-		"estimated_prompt_tokens": estimatedPrompt(prompt), "input_envelope_headroom": inputEnvelopeHeadroom,
-		"reserved_output_tokens": 0, "estimated_total_budget": estimate(prompt),
+		"estimated_prompt_tokens": budget.EstimatedPrompt, "input_envelope_headroom": budget.InputHeadroom,
+		"raw_request_bytes": budget.RawBytes, "serialized_request_bytes": budget.SerializedBytes,
+		"reserved_output_tokens": budget.ReservedOutput, "estimated_total_budget": budget.Total,
+		"conservative_input_upper_bound": budget.UpperBound, "estimation_method": budget.Method,
 	})
 }

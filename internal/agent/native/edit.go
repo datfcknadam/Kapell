@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -243,14 +242,11 @@ func formatEdits(files []fileEdit) ([]fileEdit, error) {
 	var changed []fileEdit
 	for _, f := range files {
 		if path.Ext(f.name) == ".go" && (f.create || f.old != f.text) {
-			formatted, err := format.Source([]byte(f.text))
+			var err error
+			f.text, err = workspace.FormatGo(f.name, f.text)
 			if err != nil {
-				return nil, fmt.Errorf("%s: gofmt: %w", f.name, err)
+				return nil, err
 			}
-			if _, err := parser.ParseFile(token.NewFileSet(), f.name, formatted, parser.SkipObjectResolution); err != nil {
-				return nil, fmt.Errorf("%s: Go syntax: %w", f.name, err)
-			}
-			f.text = string(formatted)
 		}
 		if f.create || f.old != f.text {
 			changed = append(changed, f)

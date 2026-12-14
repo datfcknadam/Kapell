@@ -36,20 +36,7 @@ func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort str
 		return result, err
 	}
 	endRequest := benchtrace.Start("prepare_http")
-	var format map[string]any
-	if len(schema) != 0 {
-		format = map[string]any{"format": map[string]any{
-			"type": "json_schema", "name": "kapell_stage_result", "strict": true, "schema": schema,
-		}}
-	}
-	payload, err := json.Marshal(struct {
-		Model     string              `json:"model"`
-		Input     []map[string]string `json:"input"`
-		Store     bool                `json:"store"`
-		Stream    bool                `json:"stream"`
-		Reasoning map[string]string   `json:"reasoning"`
-		Text      map[string]any      `json:"text,omitempty"`
-	}{Model: model, Input: []map[string]string{{"role": "user", "content": input}}, Stream: true, Reasoning: map[string]string{"effort": effort}, Text: format})
+	payload, err := responsePayload(model, input, effort, schema)
 	if err != nil {
 		endRequest()
 		return result, err
@@ -72,6 +59,29 @@ func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort str
 	result, err = readResponsesHTTP(res)
 	result.Authorization = "siwc-oauth"
 	return result, err
+}
+
+// ResponseRequestBytes measures the serialized body for a tool-free request.
+func ResponseRequestBytes(model, input, effort string) int {
+	payload, _ := responsePayload(model, input, effort, nil)
+	return len(payload)
+}
+
+func responsePayload(model, input, effort string, schema json.RawMessage) ([]byte, error) {
+	var format map[string]any
+	if len(schema) != 0 {
+		format = map[string]any{"format": map[string]any{
+			"type": "json_schema", "name": "kapell_stage_result", "strict": true, "schema": schema,
+		}}
+	}
+	return json.Marshal(struct {
+		Model     string              `json:"model"`
+		Input     []map[string]string `json:"input"`
+		Store     bool                `json:"store"`
+		Stream    bool                `json:"stream"`
+		Reasoning map[string]string   `json:"reasoning"`
+		Text      map[string]any      `json:"text,omitempty"`
+	}{Model: model, Input: []map[string]string{{"role": "user", "content": input}}, Stream: true, Reasoning: map[string]string{"effort": effort}, Text: format})
 }
 
 func readResponsesHTTP(res *http.Response) (domain.Response, error) {
