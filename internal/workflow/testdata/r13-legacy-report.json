@@ -1,0 +1,126 @@
+{
+  "source_git": "unavailable",
+  "routing_policy": "economy",
+  "preflight": "authorization, catalog slugs and isolated Git fixture verified",
+  "planned_turns": 6,
+  "turn_ceiling": 8,
+  "scenarios": [
+    {
+      "scenario": "S1",
+      "kapell_task_id": "00000000-0000-4000-8000-000000000001",
+      "observed_turns": 1,
+      "state": "passed",
+      "quality": "exact smoke response and SIWC provenance verified",
+      "calls": [
+        {
+          "role": "analyst",
+          "transport": "responses",
+          "requested_model": "gpt-6-luna",
+          "requested_effort": "low",
+          "actual_model": "gpt-6-luna",
+          "reported_effort": "low",
+          "status": "completed",
+          "latency_ms": 809,
+          "usage": {
+            "scope": "request",
+            "uncached": 13,
+            "reasoning": 0,
+            "input": 13,
+            "output": 8,
+            "cached": 0
+          },
+          "fallback": false,
+          "authorization": "siwc-oauth",
+          "terminal_event": "response.completed"
+        }
+      ],
+      "repairs": 0,
+      "wall_ms": 1184,
+      "git_diff": ""
+    },
+    {
+      "scenario": "S2",
+      "kapell_task_id": "00000000-0000-4000-8000-000000000002",
+      "observed_turns": 3,
+      "state": "passed",
+      "quality": "fixture tests and final review passed",
+      "calls": [
+        {
+          "role": "planner",
+          "transport": "responses",
+          "requested_model": "gpt-6.2-sol",
+          "requested_effort": "low",
+          "actual_model": "gpt-6.2-sol",
+          "reported_effort": "low",
+          "status": "completed",
+          "latency_ms": 2560,
+          "usage": {
+            "scope": "request",
+            "uncached": 243,
+            "reasoning": 0,
+            "input": 243,
+            "output": 68,
+            "cached": 0
+          },
+          "fallback": false,
+          "authorization": "siwc-oauth",
+          "terminal_event": "response.completed"
+        },
+        {
+          "role": "implementer",
+          "transport": "app-server",
+          "requested_model": "gpt-6-sol",
+          "requested_effort": "low",
+          "actual_model": "gpt-6-sol",
+          "reported_effort": "low",
+          "status": "completed",
+          "latency_ms": 60595,
+          "usage": {
+            "uncached": 14697,
+            "reasoning": 362,
+            "input": 151657,
+            "output": 1548,
+            "cached": 136960
+          },
+          "fallback": false
+        },
+        {
+          "role": "reviewer",
+          "transport": "responses",
+          "requested_model": "gpt-6.2-sol",
+          "requested_effort": "low",
+          "actual_model": "gpt-6.2-sol",
+          "reported_effort": "low",
+          "status": "completed",
+          "latency_ms": 2127,
+          "usage": {
+            "scope": "request",
+            "uncached": 616,
+            "reasoning": 0,
+            "input": 616,
+            "output": 61,
+            "cached": 0
+          },
+          "fallback": false,
+          "authorization": "siwc-oauth",
+          "terminal_event": "response.completed"
+        }
+      ],
+      "repairs": 0,
+      "wall_ms": 69168,
+      "tests_passed": true,
+      "git_diff": "diff --git a/value.go b/value.go\nindex 54a8aad..9fc37f5 100644\n--- a/value.go\n+++ b/value.go\n@@ -1,3 +1,8 @@\n package fixture\n \n-func Clamp(n int) int { return n }\n+func Clamp(n int) int {\n+\tif n < 0 {\n+\t\treturn 0\n+\t}\n+\treturn n\n+}\n"
+    },
+    {
+      "scenario": "S3",
+      "observed_turns": 0,
+      "state": "failed",
+      "failure": "S3 needs one review marker from S2; continuation was not sent",
+      "quality": "not verified",
+      "calls": [],
+      "repairs": 0,
+      "wall_ms": 0,
+      "git_diff": ""
+    }
+  ]
+}

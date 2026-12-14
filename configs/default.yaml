@@ -1,0 +1,50 @@
+execution_mode: auto
+resources:
+  max_turns: 6
+  max_repairs: 1
+  max_effort: medium
+  max_seconds: 900
+routing:
+  policy: economy
+  allow_premium_models: false
+  allow_premium_fallback: false
+  excluded_model_patterns: ["*astra*"]
+  preferred_models: [gpt-5.6-luna, gpt-6-luna, gpt-6-sol, gpt-6.2-sol]
+  max_automatic_reasoning_effort: high
+benchmarks:
+  allow_premium_models: false
+  max_runs_per_strategy: 1
+context_bytes: 16000
+read_only_kinds: [classification, planning, architecture, code_review, summarization, research]
+providers:
+  chatgpt-plan:
+    kind: chatgpt-plan
+  codex:
+    kind: codex
+  chatgpt:
+    kind: chatgpt
+  ollama:
+    kind: ollama
+  mock:
+    kind: mock
+workflow:
+  - role: planner
+    provider: auto
+  - role: implementer
+    provider: auto
+  - role: tester
+    provider: local
+  - role: reviewer
+    provider: auto
+  - role: fixer
+    provider: auto
+    condition: review_failed
+    max_attempts: 2
+  - role: tester
+    provider: local
+    condition: on_repair
+  - role: reviewer
+    provider: auto
+    condition: on_repair
+checks:
+  - [go, test, ./...]

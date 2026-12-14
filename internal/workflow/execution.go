@@ -1,0 +1,203 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"kapell/internal/domain"
+	"kapell/internal/router"
+	"kapell/internal/workspace"
+)
+
+var pathToken = regexp.MustCompile(`[[:alnum:]_./-]+`)
+
+func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg domain.Config, models ModelOverride) (domain.Turn, int, []domain.Step, error) {
+	kind, complexity := router.Intent(objective)
+	hint, review := executionHint(objective, kind, complexity)
+	if domain.IsAstra(models.ChatGPT) || domain.IsAstra(models.Codex) {
+		return domain.Turn{}, 0, nil, fmt.Errorf("automatic execution excludes Astra")
+	}
+	turn := domain.Turn{Objective: objective, Kind: kind, Mode: hint, ReviewModel: models.ChatGPT, WriteModel: models.Codex}
+	if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
+		turn.Mode, turn.Reason = cfg.Execution, "explicit execution mode"
+		if cfg.Execution == domain.ExecutionFast && hint != domain.ExecutionFast {
+			return turn, 0, nil, fmt.Errorf("fast mode cannot modify files")
+		}
+		if cfg.Execution != domain.ExecutionFast && hint == domain.ExecutionFast {
+			return turn, 0, nil, fmt.Errorf("%s mode requires a code-change objective", cfg.Execution)
+		}
+	} else {
+		turn.ScopeCheck = hint == domain.ExecutionDirect
+		switch hint {
+		case domain.ExecutionFast:
+			turn.Reason = "single read-only response"
+		case domain.ExecutionDirect:
+			turn.Reason = "local change with deterministic validation"
+		case domain.ExecutionDeep:
+			turn.Reason = "objective describes a broad or high-risk change"
+		}
+	}
+	if turn.Mode != domain.ExecutionFast {
+		if len(cfg.Checks) == 0 {
+			return turn, 0, nil, fmt.Errorf("code changes require configured local checks")
+		}
+		if revision != "" {
+			files, err := requestedFiles(ctx, repo, revision, objective)
+			if err != nil {
+				return turn, 0, nil, err
+			}
+			turn.ScopeFiles, turn.ScopeComponents = len(files), componentCount(files)
+			if turn.ScopeCheck && (turn.ScopeFiles >= 3 || turn.ScopeComponents > 1) {
+				turn.Mode, turn.ScopeCheck = domain.ExecutionDeep, false
+				turn.Reason = fmt.Sprintf("Git matched %d requested files in %d components", turn.ScopeFiles, turn.ScopeComponents)
+			}
+			review = review || turn.ScopeComponents > 1
+		}
+	}
+	if turn.Mode == domain.ExecutionDeep {
+		complexity = max(3, complexity)
+	}
+	return turn, complexity, executionSteps(turn.Mode, kind, review, models), nil
+}
+
+func executionHint(objective, kind string, complexity int) (mode domain.ExecutionMode, review bool) {
+	switch kind {
+	case "text", "architecture", "research", "planning", "summarization", "classification", "code_review":
+		return domain.ExecutionFast, false
+	}
+	s := strings.ToLower(objective)
+	review = slices.ContainsFunc([]string{"migration", "миграци", "concurren", "конкурент", "architecture", "архитектур", "security", "безопасност", "independent review", "независим"}, func(word string) bool { return strings.Contains(s, word) })
+	if complexity >= 3 || review {
+		return domain.ExecutionDeep, review
+	}
+	return domain.ExecutionDirect, false
+}
+
+func executionSteps(mode domain.ExecutionMode, kind string, review bool, models ModelOverride) []domain.Step {
+	read := func(role string) domain.Step {
+		return domain.Step{Role: role, Provider: chatGPTPlan, Model: models.ChatGPT, Attempts: 1}
+	}
+	write := func(role string) domain.Step {
+		return domain.Step{Role: role, Provider: "codex", Model: models.Codex, Attempts: 1}
+	}
+	test := domain.Step{Role: "tester", Provider: "local"}
+	fix, final := write("fixer"), test
+	fix.Condition, final.Condition = "validation_failed", "on_repair"
+	if mode == domain.ExecutionFast {
+		if kind == "code_review" {
+			return []domain.Step{read("reviewer")}
+		}
+		return []domain.Step{read("analyst")}
+	}
+	if mode == domain.ExecutionDirect {
+		if kind == "compilation" {
+			return []domain.Step{test, fix, final}
+		}
+		return []domain.Step{write("implementer"), test, fix, final}
+	}
+	steps := []domain.Step{read("planner"), write("implementer"), test}
+	if !review {
+		return append(steps, fix, final)
+	}
+	first, last := read("reviewer"), read("reviewer")
+	first.Condition, last.Condition, fix.Condition = "validation_passed", "on_repair", "review_failed"
+	return append(steps, first, fix, final, last)
+}
+
+func requestedFiles(ctx context.Context, repo, revision, objective string) ([]string, error) {
+	tokens := pathToken.FindAllString(strings.ToLower(objective), -1)
+	tokens = slices.DeleteFunc(tokens, func(s string) bool { return !strings.ContainsAny(s, "./") })
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	tree, err := workspace.Git(ctx, repo, "ls-tree", "-r", "--name-only", "-z", revision)
+	if err != nil {
+		return nil, err
+	}
+	requested := make(map[string]bool)
+	for _, token := range tokens {
+		requested[strings.TrimSuffix(strings.TrimPrefix(token, "./"), ".")] = true
+	}
+	var files []string
+	basenames := make(map[string][]string)
+	for file := range strings.SplitSeq(tree, "\x00") {
+		if file == "" || workspace.Sensitive(file) {
+			continue
+		}
+		name := strings.ToLower(file)
+		if requested[name] {
+			files = append(files, file)
+		} else if base := path.Base(name); requested[base] {
+			basenames[base] = append(basenames[base], file)
+		}
+	}
+	for name, matches := range basenames {
+		if len(matches) == 1 && !slices.ContainsFunc(files, func(f string) bool { return strings.EqualFold(path.Base(f), name) }) {
+			files = append(files, matches[0])
+		}
+	}
+	slices.Sort(files)
+	return files, nil
+}
+
+func componentCount(files []string) int {
+	components := make(map[string]bool)
+	for _, file := range files {
+		component, rest, nested := strings.Cut(file, "/")
+		if !nested {
+			component = "."
+		} else if slices.Contains([]string{"internal", "pkg", "src", "app", "cmd", "services", "modules", "lib"}, component) {
+			if name, _, hasPackage := strings.Cut(rest, "/"); hasPackage {
+				component += "/" + name
+			}
+		}
+		components[component] = true
+	}
+	return len(components)
+}
+
+func currentTurn(t *domain.Task) *domain.Turn {
+	if len(t.Turns) == 0 {
+		return nil
+	}
+	return &t.Turns[len(t.Turns)-1]
+}
+
+func (e Engine) escalation(t *domain.Task, step int, reason string) {
+	if slices.ContainsFunc(t.Escalations, func(record domain.Escalation) bool { return record.Step == step && record.Reason == reason }) {
+		return
+	}
+	t.Escalations = append(t.Escalations, domain.Escalation{Step: step, Reason: reason})
+	e.log(t, reason)
+}
+
+// Check the observed scope only after a passing local check. A broader change
+// needs review of the actual diff rather than planning the already-completed edit.
+func (e Engine) expandReview(ctx context.Context, t *domain.Task) (bool, error) {
+	turn := currentTurn(t)
+	if turn == nil || !turn.ScopeCheck || turn.Mode != domain.ExecutionDirect ||
+		failedRole(t, len(t.Config.Workflow), "tester") {
+		return false, nil
+	}
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	if err != nil {
+		return false, err
+	}
+	components := componentCount(snap.Files)
+	if components <= max(1, turn.ScopeComponents) && len(snap.Files) <= max(3, turn.ScopeFiles+1) {
+		return false, nil
+	}
+	reviewer := domain.Step{Role: "reviewer", Provider: chatGPTPlan, Model: turn.ReviewModel, Attempts: 1}
+	turn.Mode = domain.ExecutionDeep
+	e.escalation(t, len(t.Config.Workflow), fmt.Sprintf("independent review required after the diff expanded to %d files in %d components", len(snap.Files), components))
+	fixer := domain.Step{Role: "fixer", Provider: "codex", Model: turn.WriteModel, Condition: "review_failed", Attempts: 1}
+	recheck := domain.Step{Role: "tester", Provider: "local", Condition: "on_repair"}
+	final := reviewer
+	final.Condition = "on_repair"
+	t.Config.Workflow = append(t.Config.Workflow, reviewer, fixer, recheck, final)
+	return true, nil
+}

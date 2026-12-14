@@ -1,0 +1,203 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"kapell/internal/domain"
+	"kapell/internal/router"
+	"kapell/internal/workspace"
+)
+
+type ModelOverride struct {
+	Mode    domain.ExecutionMode
+	ChatGPT string
+	Codex   string
+}
+
+// NewAuto selects only the stages needed by the current request.
+func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.Config, models ModelOverride) (domain.Task, error) {
+	if models.Mode != "" {
+		cfg.Execution = models.Mode
+	}
+	cfg, err := autoPolicy(cfg)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	cfg.Resources = defaultResources().With(cfg.Resources)
+	if err := cfg.Execution.Validate(); err != nil {
+		return domain.Task{}, err
+	}
+	kind, complexity := router.Intent(objective)
+	mode, _ := executionHint(objective, kind, complexity)
+	var root, revision string
+	if mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast {
+		root, revision, err = workspace.Locate(ctx, repo)
+		if err != nil {
+			return domain.Task{}, err
+		}
+	}
+	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	cfg.Workflow = steps
+	if root != "" || (turn.Mode == domain.ExecutionFast && (kind == "architecture" || kind == "code_review")) {
+		t, err := e.newTask(ctx, repo, objective, cfg)
+		if err != nil {
+			return t, err
+		}
+		t.Turns = []domain.Turn{turn}
+		t.RepoHint = t.Repo
+		return e.createAuto(t, turn.Kind, complexity)
+	}
+	if err := cfg.Validate(); err != nil {
+		return domain.Task{}, err
+	}
+	if err := validObjective(objective, cfg.ContextBytes); err != nil {
+		return domain.Task{}, err
+	}
+	repo, err = filepath.Abs(repo)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	id := uuid()
+	t := domain.Task{ID: id, RepoHint: repo, Config: cfg, State: "pending", Created: time.Now(),
+		Results: map[int]domain.Result{}, Handoff: domain.Handoff{TaskID: id, Objective: objective}}
+	t.Turns = []domain.Turn{turn}
+	return e.createAuto(t, turn.Kind, complexity)
+}
+
+func (e Engine) createAuto(t domain.Task, kind string, complexity int) (domain.Task, error) {
+	t.Automatic, t.Kind, t.Complexity = true, kind, complexity
+	if len(t.Turns) == 0 {
+		t.Turns = []domain.Turn{{Objective: t.Handoff.Objective, Kind: kind}}
+	}
+	e.log(&t, fmt.Sprintf("automatic workflow: %s, %s", kind, t.Turns[0].Reason))
+	return t, e.Store.Create(&t)
+}
+
+func autoPolicy(cfg domain.Config) (domain.Config, error) {
+	codex, ok := cfg.Providers["codex"]
+	if !ok {
+		codex = domain.ProviderConfig{Kind: "codex", Transport: "app-server"}
+	}
+	plan, ok := cfg.Providers[chatGPTPlan]
+	if !ok {
+		plan = domain.ProviderConfig{Kind: chatGPTPlan}
+	}
+	if codex.Transport == "" {
+		codex.Transport = "app-server"
+	}
+	if codex.Kind != "codex" || plan.Kind != chatGPTPlan {
+		return cfg, errors.New("automatic workflow requires Codex and ChatGPT Plan provider kinds")
+	}
+	cfg.Providers = map[string]domain.ProviderConfig{"codex": codex, chatGPTPlan: plan}
+	cfg.AllowPaid, cfg.Budget = false, 0
+	return cfg, nil
+}
+
+func autoSteps(objective string, models ModelOverride) (string, int, []domain.Step) {
+	kind, complexity := router.Intent(objective)
+	mode, review := executionHint(objective, kind, complexity)
+	if mode == domain.ExecutionDeep {
+		complexity = max(3, complexity)
+	}
+	return kind, complexity, executionSteps(mode, kind, review, models)
+}
+
+func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride) error {
+	if !t.Automatic || t.State != "completed" {
+		return errors.New("continue a completed automatic task; resume an unfinished task first")
+	}
+	if err := validObjective(objective, t.Config.ContextBytes); err != nil {
+		return err
+	}
+	cfg := t.Config
+	if models.Mode != "" {
+		cfg.Execution = models.Mode
+	}
+	if err := cfg.Execution.Validate(); err != nil {
+		return err
+	}
+	kind, score := router.Intent(objective)
+	mode, _ := executionHint(objective, kind, score)
+	if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
+		mode = cfg.Execution
+	}
+	root, revision := t.Repo, t.Revision
+	if (mode != domain.ExecutionFast || kind == "architecture" || kind == "code_review") && root == "" {
+		var err error
+		root, revision, err = workspace.Locate(ctx, t.RepoHint)
+		if err != nil {
+			return err
+		}
+	}
+	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models)
+	if err != nil {
+		return err
+	}
+	cfg.Workflow = steps
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if root != "" && t.Worktree == "" {
+		t.Repo, t.Revision, t.Worktree = root, revision, filepath.Join(e.Dir, "worktrees", t.ID)
+	}
+	turn.Start = len(t.Config.Workflow)
+	t.Turns = append(t.Turns, turn)
+	t.Config.Workflow = append(t.Config.Workflow, steps...)
+	t.Kind, t.Complexity = turn.Kind, complexity
+	t.Handoff.Objective = objective
+	t.State, t.Message = "pending", ""
+	e.log(t, fmt.Sprintf("automatic workflow: %s, complexity %d", kind, complexity))
+	return nil
+}
+
+func turnStart(t *domain.Task) int {
+	if len(t.Turns) == 0 {
+		return 0
+	}
+	return t.Turns[len(t.Turns)-1].Start
+}
+
+func conversation(t *domain.Task, budget int) []domain.Exchange {
+	history := make([]domain.Exchange, 0, min(len(t.Turns), 8))
+	seen := make(map[domain.Exchange]bool)
+	for j := len(t.Turns) - 2; j >= 0 && budget > 80 && len(history) < 8; j-- {
+		turn := t.Turns[j]
+		ex := domain.Exchange{Request: workspace.Limit(workspace.Clean(turn.Objective), min(800, budget/2))}
+		for i := t.Turns[j+1].Start - 1; i >= turn.Start; i-- {
+			r, ok := t.Results[i]
+			role := t.Config.Workflow[i].Role
+			if ok && !r.Skipped && (role == "implementer" || role == "fixer" || role == "analyst" || role == "reviewer") {
+				ex.Result = workspace.Limit(workspace.Clean(r.Text), min(800, budget-len(ex.Request)-64))
+				break
+			}
+		}
+		if seen[ex] {
+			continue
+		}
+		seen[ex] = true
+		history = append(history, ex)
+		budget -= len(ex.Request) + len(ex.Result) + 64
+	}
+	for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
+		history[i], history[j] = history[j], history[i]
+	}
+	return history
+}
+
+func validObjective(objective string, contextBytes int) error {
+	if strings.TrimSpace(objective) == "" {
+		return errors.New("objective is empty")
+	}
+	if len(objective) > contextBytes/2 {
+		return errors.New("objective exceeds half of context_bytes")
+	}
+	return nil
+}

@@ -1,0 +1,28 @@
+context_bytes: 16000
+providers:
+  chatgpt-plan:
+    kind: chatgpt-plan
+  codex:
+    kind: codex
+    transport: app-server
+workflow:
+  - role: planner
+    provider: chatgpt-plan
+  - role: implementer
+    provider: codex
+  - role: tester
+    provider: local
+  - role: reviewer
+    provider: chatgpt-plan
+  - role: fixer
+    provider: codex
+    condition: review_failed
+    max_attempts: 2
+  - role: reviewer
+    provider: chatgpt-plan
+    condition: on_repair
+  - role: tester
+    provider: local
+    condition: on_repair
+checks:
+  - [go, test, ./...]

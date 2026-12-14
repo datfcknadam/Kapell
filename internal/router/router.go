@@ -1,0 +1,228 @@
+package router
+
+import (
+	"slices"
+	"strings"
+
+	"kapell/internal/domain"
+)
+
+// StandaloneText recognizes literal replies whose input needs no repository context.
+func StandaloneText(objective string) bool {
+	objective = strings.TrimSpace(strings.ToLower(objective))
+	if len(objective) > 256 || strings.ContainsAny(objective, "\n\r") {
+		return false
+	}
+	for _, prefix := range []string{"reply with exactly ", "ответь ровно "} {
+		if literal, ok := strings.CutPrefix(objective, prefix); ok {
+			return literal != "" && len(strings.Fields(literal)) <= 3
+		}
+	}
+	return false
+}
+
+func Classify(objective string) (string, int) {
+	s := strings.ToLower(objective)
+	rules := []struct {
+		kind  string
+		words []string
+	}{
+		{"architecture", []string{"architecture", "архитектур"}},
+		{"debugging", []string{"debug", "fix", "ошиб", "исправ"}},
+		{"code_review", []string{"review", "ревью"}},
+		{"documentation", []string{"document", "readme", "документац"}},
+		{"research", []string{"research", "исслед"}},
+		{"summarization", []string{"summar", "резюм"}},
+		{"testing", []string{"test", "тест"}},
+		{"classification", []string{"classif", "классифиц"}},
+		{"planning", []string{"plan", "спланир"}},
+		{"code_generation", []string{"implement", "create", "реализ", "добав"}},
+	}
+	kind := "code_editing"
+	for _, rule := range rules {
+		if slices.ContainsFunc(rule.words, func(word string) bool { return strings.Contains(s, word) }) {
+			kind = rule.kind
+			break
+		}
+	}
+	complexity := 1
+	if len(s) > 400 || kind == "debugging" || kind == "research" {
+		complexity = 2
+	}
+	if len(s) > 1600 || kind == "architecture" {
+		complexity = 3
+	}
+	return kind, complexity
+}
+
+func Kind(role, task string) string {
+	switch role {
+	case "classifier":
+		return "classification"
+	case "planner":
+		if task == "architecture" || task == "research" {
+			return task
+		}
+		return "planning"
+	case "reviewer":
+		return "code_review"
+	case "summarizer":
+		return "summarization"
+	case "fixer":
+		return "debugging"
+	default:
+		return task
+	}
+}
+
+type Candidate struct {
+	policyOrder     int
+	premiumFallback bool
+	Effort          string
+	Transport       string
+	Reservation     int64
+	Name            string
+	Caps            domain.Capabilities
+	Model           domain.Model
+	Score           int64
+}
+
+// EvidenceScore discounts sparse outcomes and caps the influence of observed usage.
+func EvidenceScore(success, failure, tokens int64) int64 {
+	if success+failure == 0 {
+		return -25
+	}
+	return 100*(success-failure)/(success+failure+4) - min(20, tokens/1000)
+}
+
+func Rank(items []Candidate, kind string, writing, parallel bool, contextBytes, complexity int) []Candidate {
+	var filtered []Candidate
+	for _, c := range items {
+		if (writing && (!c.Caps.Write || !c.Caps.Filesystem || !c.Caps.Commands)) || (parallel && c.Caps.Manual) {
+			continue
+		}
+		if len(c.Model.Kinds) > 0 && !slices.Contains(c.Model.Kinds, kind) {
+			continue
+		}
+		if c.Model.Context > 0 && contextBytes > c.Model.Context {
+			continue
+		}
+		c.Score += int64(c.Model.Quality*complexity*100) - min(40, c.Model.LatencyMS/500)
+		filtered = append(filtered, c)
+	}
+	localText := func(c Candidate) bool {
+		return !c.Caps.Filesystem && !c.Caps.Paid && !c.Caps.Manual && !c.Caps.TestOnly
+	}
+	slices.SortFunc(filtered, func(a, b Candidate) int {
+		if a.premiumFallback != b.premiumFallback {
+			if a.premiumFallback {
+				return 1
+			}
+			return -1
+		}
+		if !writing && complexity <= 2 && (a.Transport == "responses") != (b.Transport == "responses") {
+			if a.Transport == "responses" {
+				return -1
+			}
+			return 1
+		}
+		if kind == "summarization" && localText(a) != localText(b) {
+			if localText(a) {
+				return -1
+			}
+			return 1
+		}
+		if a.Caps.Tier != b.Caps.Tier {
+			return a.Caps.Tier - b.Caps.Tier
+		}
+		if a.Caps.Paid && a.Reservation != b.Reservation {
+			if a.Reservation < b.Reservation {
+				return -1
+			}
+			return 1
+		}
+		if a.policyOrder != b.policyOrder {
+			return a.policyOrder - b.policyOrder
+		}
+		if a.Score > b.Score {
+			return -1
+		}
+		if a.Score < b.Score {
+			return 1
+		}
+		if a.Name == b.Name {
+			if a.Model.CatalogOrder != b.Model.CatalogOrder {
+				return a.Model.CatalogOrder - b.Model.CatalogOrder
+			}
+			return strings.Compare(a.Model.ID, b.Model.ID)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return filtered
+}
+
+// Intent uses local rules so a text answer or small edit needs no routing inference.
+func Intent(objective string) (string, int) {
+	s := strings.ToLower(strings.TrimSpace(objective))
+	kind, complexity := Classify(objective)
+	if StandaloneText(s) {
+		return "text", 1
+	}
+	prefix := s
+	if command, _, ok := strings.Cut(s, ":"); ok {
+		prefix = strings.TrimSpace(command) + " "
+	}
+	for _, command := range []struct{ prefix, kind string }{
+		{"classify ", "classification"}, {"categorize ", "classification"}, {"классифиц", "classification"},
+		{"summarize ", "summarization"}, {"summarise ", "summarization"}, {"резюм", "summarization"}, {"суммариз", "summarization"},
+		{"translate ", "text"}, {"переведи ", "text"},
+	} {
+		if strings.HasPrefix(s, command.prefix) || prefix == command.prefix {
+			return command.kind, complexity
+		}
+	}
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(s, word) })
+	}
+	write := has("implement", "add ", "fix ", "adjust ", "edit ", "modify ", "replace ", "change ", "refactor", "create ", "rename ", "remove ", "update ", "delete ", "rewrite ", "переимен", "удали", "обнови", "рефактор", "сделай", "реализ", "добав", "исправ", "замени", "измени", "перепиши", "создай")
+	if slices.ContainsFunc([]string{"how ", "why ", "what is ", "explain ", "как ", "почему ", "объясни ", "расскажи "},
+		func(prefix string) bool { return strings.HasPrefix(s, prefix) }) {
+		if has("repo", "codebase", "репозитори", "проекте", ".go", ".ts", ".py") {
+			return "architecture", 2
+		}
+		return "text", 1
+	}
+	if write && has("compile error", "compilation", "does not compile", "doesn't compile", "failed tests", "tests are failing", "компиляц", "не компилиру", "тесты падают") {
+		return "compilation", 2
+	}
+	if has("architecture", "архитектур") && (!write || strings.HasSuffix(s, "?")) {
+		return "architecture", 3
+	}
+	if has("review ", "ревью") && !write {
+		return "code_review", 2
+	}
+	if !write && (kind == "classification" || kind == "summarization") {
+		return kind, complexity
+	}
+	if !write && (strings.HasSuffix(s, "?") || has("explain ", "what is ", "tell me", "объясни", "расскажи", "ответь")) {
+		if has("repo", "codebase", "репозитори", "проекте", ".go", ".ts", ".py") {
+			return "architecture", 2
+		}
+		return "text", 1
+	}
+	if write && (complexity == 3 || len(s) > 400 || has("multi-file", "migration", "concurren", "многофайлов", "миграци", "конкурент")) {
+		return "code_generation", 3
+	}
+	if write && (kind == "architecture" || kind == "code_review" || kind == "planning") {
+		return "code_editing", 2
+	}
+	if !write {
+		switch kind {
+		case "research", "planning", "architecture", "code_review":
+			return kind, complexity
+		default:
+			return "text", 1
+		}
+	}
+	return kind, complexity
+}

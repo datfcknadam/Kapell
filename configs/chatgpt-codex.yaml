@@ -1,0 +1,27 @@
+context_bytes: 16000
+providers:
+  chatgpt:
+    kind: chatgpt
+  codex:
+    kind: codex
+workflow:
+  - role: planner
+    provider: chatgpt
+  - role: implementer
+    provider: codex
+  - role: tester
+    provider: local
+  - role: reviewer
+    provider: chatgpt
+  - role: fixer
+    provider: codex
+    condition: review_failed
+    max_attempts: 2
+  - role: tester
+    provider: local
+    condition: on_repair
+  - role: reviewer
+    provider: chatgpt
+    condition: on_repair
+checks:
+  - [go, test, ./...]

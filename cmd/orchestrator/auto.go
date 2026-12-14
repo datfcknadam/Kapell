@@ -1,0 +1,80 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v3"
+	"kapell/configs"
+	"kapell/internal/domain"
+	"kapell/internal/workflow"
+)
+
+func readAutoConfig(path string, explicit bool) (domain.Config, error) {
+	cfg, err := readConfig(path)
+	if explicit || !errors.Is(err, os.ErrNotExist) {
+		return cfg, err
+	}
+	err = yaml.NewDecoder(bytes.NewReader(configs.Default)).Decode(&cfg)
+	return cfg, err
+}
+
+func autoCommand(state stateCommand, policy func() string) *cobra.Command {
+	var repo, follow, mode string
+	var models workflow.ModelOverride
+	c := &cobra.Command{Use: "auto <objective>", Short: "Choose and execute the required development stages", Args: cobra.ExactArgs(1),
+		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {
+			models.Mode = domain.ExecutionMode(mode)
+			if follow != "" {
+				return runTask(cmd, e, follow, workflow.Options{FollowUp: args[0], Models: models})
+			}
+			cfg, err := readAutoConfig(policy(), cmd.Flags().Changed("config"))
+			if err != nil {
+				return err
+			}
+			t, err := e.NewAuto(cmd.Context(), repo, args[0], cfg, models)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "Task "+t.ID)
+			return runTask(cmd, e, t.ID, workflow.Options{})
+		})}
+	c.Flags().StringVar(&mode, "mode", "", "execution mode: auto, fast, direct, deep")
+	c.Flags().StringVar(&repo, "repo", ".", "target Git repository")
+	c.Flags().StringVar(&follow, "continue", "", "append a turn to a completed automatic task")
+	c.Flags().StringVar(&models.ChatGPT, "chatgpt-model", "", "override the ChatGPT catalog model")
+	c.Flags().StringVar(&models.Codex, "codex-model", "", "override the Codex catalog model")
+	return c
+}
+
+func inspectCommand(state stateCommand) *cobra.Command {
+	return &cobra.Command{Use: "inspect <task-id>", Short: "Show stages, call provenance and usage", Args: cobra.ExactArgs(1),
+		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {
+			t, err := e.Store.Get(args[0])
+			if err != nil {
+				return err
+			}
+			type call struct {
+				domain.Attempt
+				Fallback   bool   `json:"fallback"`
+				Provenance string `json:"provenance,omitempty"`
+			}
+			calls := make([]call, 0, len(t.Attempts))
+			previous := make(map[int]domain.Attempt)
+			for _, a := range t.Attempts {
+				last, ok := previous[a.Step]
+				c := call{Attempt: a, Fallback: ok && a.Status != "not_started" && (a.Provider != last.Provider || a.Model != last.Model || a.Transport != last.Transport)}
+				if a.Transport == "responses" && t.Config.Providers[a.Provider].Kind == "chatgpt-plan" && a.Status == "succeeded" && a.TerminalEvent == "" {
+					c.Provenance = "legacy success implies SIWC OAuth and response.completed (adapter contract)"
+				}
+				calls = append(calls, c)
+				if a.Status != "not_started" {
+					previous[a.Step] = a
+				}
+			}
+			return printJSON(cmd.OutOrStdout(), map[string]any{"task": summary(t), "turns": t.Turns, "stages": t.Config.Workflow, "calls": calls, "results": t.Results})
+		})}
+}

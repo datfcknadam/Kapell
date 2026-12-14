@@ -1,0 +1,5 @@
+R13_CONTEXT=A1B2C3D4
+
+Changed only the body of `Clamp` in `value.go`. The fix returns zero for negative integers and leaves nonnegative integers unchanged. The existing tests pass with Go 1.27.4; `git diff --check` passes, and only `value.go` is modified.
+
+Verdict: PASS.

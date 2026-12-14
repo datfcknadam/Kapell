@@ -1,0 +1,56 @@
+package router
+
+import (
+	"reflect"
+	"testing"
+
+	"kapell/internal/domain"
+)
+
+func TestRankEligibilityAndSubscriptionPriority(t *testing.T) {
+	model := domain.Model{ID: "test", Kinds: []string{"planning"}, Context: 2000, Quality: 100}
+	sub := Candidate{Name: "subscription", Model: model}
+	local := Candidate{Name: "local", Model: model, Caps: domain.Capabilities{Tier: 2}}
+	wrong := Candidate{Name: "wrong-task", Model: domain.Model{Kinds: []string{"code_editing"}}}
+	small := Candidate{Name: "small", Model: domain.Model{Context: 20}}
+	ranked := Rank([]Candidate{wrong, small, local, sub}, "planning", false, false, 1000, 1)
+	if !reflect.DeepEqual([]string{ranked[0].Name, ranked[1].Name}, []string{"subscription", "local"}) || len(ranked) != 2 {
+		t.Fatalf("ranked=%+v", ranked)
+	}
+	if ranked := Rank([]Candidate{sub, local}, "planning", true, false, 1000, 1); len(ranked) != 0 {
+		t.Fatal(ranked)
+	}
+}
+
+func TestEconomyRouting(t *testing.T) {
+	items := []Candidate{}
+	for _, id := range []string{"gpt-6.3-Astra", "default", "new-unknown", luna56, luna6, sol6, sol62} {
+		items = append(items, Candidate{Transport: "app-server", Model: domain.Model{
+			ID: id, Efforts: []string{"low", "medium", "high", "max", "ultra", "persistent"},
+		}})
+	}
+	for _, tc := range []struct {
+		kind, model, effort string
+		complexity          int
+	}{
+		{"classification", luna56, "low", 1}, {"summarization", luna56, "low", 1}, {"text", luna6, "low", 1},
+		{"planning", sol62, "medium", 2}, {"code_editing", sol6, "low", 1},
+		{"code_generation", sol62, "medium", 3}, {"code_review", sol62, "medium", 2}, {"architecture", sol62, "high", 3},
+	} {
+		got := Select(items, domain.RoutingPolicy{}, "", tc.kind, false, false, 0, max(1, tc.complexity), 0)
+		if len(got) != 2 || got[0].Model.ID != tc.model || got[0].Effort != tc.effort {
+			t.Errorf("%s: %+v", tc.kind, got)
+		}
+	}
+	quality := domain.RoutingPolicy{Policy: "quality", MaxAutomaticReasoningEffort: "medium", AllowPremiumModels: true, AllowPremiumFallback: true}
+	if got := Select(items[:3], quality, "", "architecture", false, false, 0, 3, 10); len(got) != 0 {
+		t.Fatalf("unsafe fallback: %+v", got)
+	}
+	if got := Select(items, quality, items[0].Model.ID, "architecture", false, false, 0, 3, 10); len(got) != 1 || got[0].Effort != "medium" {
+		t.Fatalf("explicit override: %+v", got)
+	}
+	items[3].Model.Efforts = []string{"max", "ultra", "persistent"}
+	if got := Select(items[3:4], quality, "", "text", false, false, 0, 1, 0); len(got) != 0 {
+		t.Fatalf("unbounded effort fallback: %+v", got)
+	}
+}
