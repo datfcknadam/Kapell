@@ -29,10 +29,23 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 		return domain.Task{}, err
 	}
 	cfg.Resources = defaultResources().With(cfg.Resources)
+	if err := cfg.Routing.Validate(); err != nil {
+		return domain.Task{}, err
+	}
+	if err := cfg.Resources.Validate(); err != nil {
+		return domain.Task{}, err
+	}
 	if err := cfg.Execution.Validate(); err != nil {
 		return domain.Task{}, err
 	}
-	kind, complexity := router.Intent(objective)
+	if err := validObjective(objective, cfg.ContextBytes); err != nil {
+		return domain.Task{}, err
+	}
+	started := time.Now()
+	kind, complexity, record, err := e.classifyTurn(ctx, cfg, models, objective, nil, started)
+	if err != nil {
+		return domain.Task{}, err
+	}
 	mode, _ := executionHint(objective, kind, complexity)
 	var root, revision string
 	if mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast {
@@ -41,17 +54,31 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 			return domain.Task{}, err
 		}
 	}
-	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models)
+	if record != nil && record.Reason == "repository_context" {
+		root, revision, err = workspace.Locate(ctx, repo)
+		if err != nil {
+			if ctx.Err() != nil {
+				return domain.Task{}, ctx.Err()
+			}
+			kind, complexity = router.Intent(objective)
+			record.Reason = "repository_unavailable"
+		}
+	}
+	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, complexity)
 	if err != nil {
 		return domain.Task{}, err
 	}
+	turn.Classification = record
 	cfg.Workflow = steps
-	if root != "" || (turn.Mode == domain.ExecutionFast && (kind == "architecture" || kind == "code_review")) {
+	if root != "" || (turn.Mode == domain.ExecutionFast && repositoryRead(kind)) {
 		t, err := e.newTask(ctx, repo, objective, cfg)
 		if err != nil {
 			return t, err
 		}
 		t.Turns = []domain.Turn{turn}
+		if record != nil && record.Requested {
+			t.ExecutionStarted = started
+		}
 		t.RepoHint = t.Repo
 		return e.createAuto(t, turn.Kind, complexity)
 	}
@@ -69,6 +96,9 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	t := domain.Task{ID: id, RepoHint: repo, Config: cfg, State: "pending", Created: time.Now(),
 		Results: map[int]domain.Result{}, Handoff: domain.Handoff{TaskID: id, Objective: objective}}
 	t.Turns = []domain.Turn{turn}
+	if record != nil && record.Requested {
+		t.ExecutionStarted = started
+	}
 	return e.createAuto(t, turn.Kind, complexity)
 }
 
@@ -124,20 +154,33 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if err := cfg.Execution.Validate(); err != nil {
 		return err
 	}
-	kind, score := router.Intent(objective)
+	started := t.ExecutionStarted
+	if started.IsZero() {
+		started = time.Now()
+	}
+	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t, started)
+	if err != nil {
+		return err
+	}
 	mode, _ := executionHint(objective, kind, score)
 	if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
 		mode = cfg.Execution
 	}
 	root, revision := t.Repo, t.Revision
-	if (mode != domain.ExecutionFast || kind == "architecture" || kind == "code_review") && root == "" {
-		var err error
+	if (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
 		root, revision, err = workspace.Locate(ctx, t.RepoHint)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if record == nil || record.Reason != "repository_context" {
+				return err
+			}
+			kind, score = router.Intent(objective)
+			record.Reason = "repository_unavailable"
 		}
 	}
-	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models)
+	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, score)
 	if err != nil {
 		return err
 	}
@@ -147,6 +190,10 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	}
 	if root != "" && t.Worktree == "" {
 		t.Repo, t.Revision, t.Worktree = root, revision, filepath.Join(e.Dir, "worktrees", t.ID)
+	}
+	turn.Classification = record
+	if record != nil && record.Requested {
+		t.ExecutionStarted = started
 	}
 	turn.Start = len(t.Config.Workflow)
 	t.Turns = append(t.Turns, turn)

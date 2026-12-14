@@ -1131,7 +1131,7 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 	turn := currentTurn(t)
 	adaptive := turn != nil && turn.Mode != ""
 	direct := t.Config.Providers[step.Provider].Kind == "chatgpt-plan"
-	readWorkspace := t.Worktree != "" && (!adaptive || turn.Mode != domain.ExecutionFast || t.Kind == "architecture" || t.Kind == "code_review")
+	readWorkspace := t.Worktree != "" && (!adaptive || turn.Mode != domain.ExecutionFast || repositoryRead(t.Kind))
 	if readWorkspace && t.Kind != "text" {
 		var err error
 		includeDiff := step.Role == "reviewer" || step.Role == "fixer" || t.Kind == "architecture"
@@ -1172,7 +1172,16 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 			if adaptive && snap.Diff != "" && len(snap.Diff) <= t.Config.ContextBytes/2 {
 				paths = slices.DeleteFunc(slices.Clone(paths), func(file string) bool { return slices.Contains(snap.Files, file) })
 			}
-			h.Snippets = cache.snippets.ContextSnippets(ctx, t.Worktree, h.Objective, t.Revision, snap, paths, t.Config.ContextBytes/4, t.Kind == "architecture")
+			var matched []string
+			if t.Kind == repositorySearchKind {
+				var previous string
+				if n := len(h.Conversation); n > 0 {
+					previous = h.Conversation[n-1].Request
+				}
+				matched = workspace.SymbolFiles(ctx, t.Worktree, paths, h.Objective, previous)
+				paths = unique(append(slices.Clone(matched), paths...))
+			}
+			h.Snippets = cache.snippets.ContextSnippets(ctx, t.Worktree, h.Objective, t.Revision, snap, paths, matched, t.Config.ContextBytes/4, t.Kind == "architecture" || t.Kind == repositorySearchKind)
 			h.RelevantFiles = slices.DeleteFunc(h.RelevantFiles, func(path string) bool {
 				return !slices.Contains(snap.Files, path) && !strings.Contains(h.Objective, path) && h.Snippets[path] == ""
 			})

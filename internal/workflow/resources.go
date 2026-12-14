@@ -28,16 +28,7 @@ func resourceGate(t *domain.Task, step domain.Step) string {
 	if b.MaxTurns == 0 && (b.MaxRepairs == nil || step.Role != "fixer") {
 		return ""
 	}
-	turns, repairs := 0, 0
-	for _, a := range t.Attempts {
-		if a.Status == "not_started" || t.Config.Providers[a.Provider].Kind == "chatgpt" {
-			continue
-		}
-		turns++
-		if t.Config.Workflow[a.Step].Role == "fixer" {
-			repairs++
-		}
-	}
+	turns, repairs := resourceCounts(t)
 	if b.MaxTurns > 0 && turns >= b.MaxTurns {
 		return fmt.Sprintf("provider turn budget exhausted (%d); increase resources.max_turns to continue", b.MaxTurns)
 	}
@@ -52,4 +43,22 @@ func reportedOutsidePolicy(response domain.Response, resources domain.ResourceBu
 	return (model != "" && (!resources.AllowsModel(model) || automatic && domain.IsAstra(model))) ||
 		(resources.MaxEffort != "" && effort != "" &&
 			(domain.AutomaticEffortLevel(effort) < 0 || domain.AutomaticEffortLevel(effort) > resources.Routing(policy).EffortLimit()))
+}
+
+func resourceCounts(t *domain.Task) (turns, repairs int) {
+	for _, turn := range t.Turns {
+		if turn.Classification != nil && turn.Classification.Requested {
+			turns++
+		}
+	}
+	for _, a := range t.Attempts {
+		if a.Status == "not_started" || t.Config.Providers[a.Provider].Kind == "chatgpt" {
+			continue
+		}
+		turns++
+		if t.Config.Workflow[a.Step].Role == "fixer" {
+			repairs++
+		}
+	}
+	return
 }

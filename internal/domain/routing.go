@@ -8,12 +8,13 @@ import (
 )
 
 type RoutingPolicy struct {
-	Policy                      string   `yaml:"policy,omitempty" json:"policy,omitempty"`
-	AllowPremiumModels          bool     `yaml:"allow_premium_models,omitempty" json:"allow_premium_models,omitempty"`
-	AllowPremiumFallback        bool     `yaml:"allow_premium_fallback,omitempty" json:"allow_premium_fallback,omitempty"`
-	ExcludedModelPatterns       []string `yaml:"excluded_model_patterns,omitempty" json:"excluded_model_patterns,omitempty"`
-	PreferredModels             []string `yaml:"preferred_models,omitempty" json:"preferred_models"`
-	MaxAutomaticReasoningEffort string   `yaml:"max_automatic_reasoning_effort,omitempty" json:"max_automatic_reasoning_effort,omitempty"`
+	Classifier                  ClassifierConfig `yaml:"classifier,omitempty" json:"classifier,omitzero"`
+	Policy                      string           `yaml:"policy,omitempty" json:"policy,omitempty"`
+	AllowPremiumModels          bool             `yaml:"allow_premium_models,omitempty" json:"allow_premium_models,omitempty"`
+	AllowPremiumFallback        bool             `yaml:"allow_premium_fallback,omitempty" json:"allow_premium_fallback,omitempty"`
+	ExcludedModelPatterns       []string         `yaml:"excluded_model_patterns,omitempty" json:"excluded_model_patterns,omitempty"`
+	PreferredModels             []string         `yaml:"preferred_models,omitempty" json:"preferred_models"`
+	MaxAutomaticReasoningEffort string           `yaml:"max_automatic_reasoning_effort,omitempty" json:"max_automatic_reasoning_effort,omitempty"`
 }
 
 type BenchmarkPolicy struct {
@@ -62,6 +63,9 @@ func (p RoutingPolicy) EffortLimit() int {
 }
 
 func (p RoutingPolicy) Validate() error {
+	if err := p.Classifier.Validate(); err != nil {
+		return err
+	}
 	switch p.Profile() {
 	case "economy", "balanced", "quality":
 	default:

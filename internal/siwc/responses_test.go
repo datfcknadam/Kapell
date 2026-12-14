@@ -104,9 +104,10 @@ func TestResponsesSendsStrictSchemaWhenRequested(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{"verdict":{"type":"string"}},"required":["verdict"],"additionalProperties":false}`)
 	c := fixture(t, func(r *http.Request) (int, string) {
 		var body struct {
-			Store  bool
-			Stream bool
-			Text   struct {
+			Store           bool
+			Stream          bool
+			MaxOutputTokens int `json:"max_output_tokens"`
+			Text            struct {
 				Format struct {
 					Type   string
 					Strict bool
@@ -114,7 +115,7 @@ func TestResponsesSendsStrictSchemaWhenRequested(t *testing.T) {
 				}
 			}
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Store || !body.Stream ||
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Store || !body.Stream || body.MaxOutputTokens != 300 ||
 			body.Text.Format.Type != "json_schema" || !body.Text.Format.Strict || string(body.Text.Format.Schema) != string(schema) {
 			t.Errorf("missing strict stateless Responses schema: %+v, %v", body, err)
 		}
@@ -122,7 +123,7 @@ func TestResponsesSendsStrictSchemaWhenRequested(t *testing.T) {
 			"data: {\"type\":\"response.completed\"}\n\n"
 	})
 	saveFixture(t, c, profile{Access: "siwc-only", Scopes: requestedScopes, Expires: time.Now().Add(time.Hour)})
-	result, err := c.RespondWithSchema(t.Context(), "catalog-model", "Review the fixture.", "low", schema)
+	result, err := c.RespondWithSchema(t.Context(), "catalog-model", "Review the fixture.", "low", schema, 300)
 	if err != nil || result.Text != `{"verdict":"PASS"}` {
 		t.Fatalf("%+v %v", result, err)
 	}

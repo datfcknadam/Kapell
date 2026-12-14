@@ -571,6 +571,21 @@ func usageCommand(state stateCommand) *cobra.Command {
 				if t.State == "completed" {
 					completed++
 				}
+				for _, turn := range t.Turns {
+					c := turn.Classification
+					if c == nil || !c.Requested {
+						continue
+					}
+					a := domain.Attempt{DurationMS: c.LatencyMS, Usage: c.Usage}
+					if c.Source == "llm" {
+						a.Status = "succeeded"
+					}
+					model := c.Provider + "/" + c.Model
+					totals = totals.add(a, false)
+					byProvider[c.Provider] = byProvider[c.Provider].add(a, false)
+					byModel[model] = byModel[model].add(a, false)
+					byStage["classifier"] = byStage["classifier"].add(a, false)
+				}
 				last := map[int]domain.Attempt{}
 				for _, a := range t.Attempts {
 					stage := t.Config.Workflow[a.Step].Role

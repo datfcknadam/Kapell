@@ -19,11 +19,11 @@ const maxStream = 8 << 20
 
 // Respond sends one stateless, tool-free request. This client only uses SIWC bearer tokens.
 func (c *Client) Respond(ctx context.Context, model, input, effort string) (domain.Response, error) {
-	return c.RespondWithSchema(ctx, model, input, effort, nil)
+	return c.RespondWithSchema(ctx, model, input, effort, nil, 0)
 }
 
 // RespondWithSchema uses the Responses text.format contract when a schema is supplied.
-func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort string, schema json.RawMessage) (domain.Response, error) {
+func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort string, schema json.RawMessage, maxOutput int) (domain.Response, error) {
 	var result domain.Response
 	if !domain.NamedModel(model) || domain.AutomaticEffortLevel(effort) < 0 {
 		return result, errors.New("SIWC Responses requires an explicit model and bounded reasoning effort")
@@ -39,13 +39,14 @@ func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort str
 		}}
 	}
 	payload, err := json.Marshal(struct {
-		Model     string              `json:"model"`
-		Input     []map[string]string `json:"input"`
-		Store     bool                `json:"store"`
-		Stream    bool                `json:"stream"`
-		Reasoning map[string]string   `json:"reasoning"`
-		Text      map[string]any      `json:"text,omitempty"`
-	}{Model: model, Input: []map[string]string{{"role": "user", "content": input}}, Stream: true, Reasoning: map[string]string{"effort": effort}, Text: format})
+		Model           string              `json:"model"`
+		Input           []map[string]string `json:"input"`
+		Store           bool                `json:"store"`
+		Stream          bool                `json:"stream"`
+		Reasoning       map[string]string   `json:"reasoning"`
+		Text            map[string]any      `json:"text,omitempty"`
+		MaxOutputTokens int                 `json:"max_output_tokens,omitempty"`
+	}{Model: model, Input: []map[string]string{{"role": "user", "content": input}}, Stream: true, Reasoning: map[string]string{"effort": effort}, Text: format, MaxOutputTokens: maxOutput})
 	if err != nil {
 		return result, err
 	}

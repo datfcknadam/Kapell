@@ -57,6 +57,11 @@ func Classify(objective string) (string, int) {
 
 func Kind(role, task string) string {
 	switch role {
+	case "analyst":
+		if task == string(domain.IntentRepositorySearch) {
+			return "text"
+		}
+		return task
 	case "classifier":
 		return "classification"
 	case "planner":

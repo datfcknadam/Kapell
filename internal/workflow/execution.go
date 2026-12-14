@@ -9,14 +9,14 @@ import (
 	"strings"
 
 	"kapell/internal/domain"
-	"kapell/internal/router"
 	"kapell/internal/workspace"
 )
 
+const repositorySearchKind = string(domain.IntentRepositorySearch)
+
 var pathToken = regexp.MustCompile(`[[:alnum:]_./-]+`)
 
-func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg domain.Config, models ModelOverride) (domain.Turn, int, []domain.Step, error) {
-	kind, complexity := router.Intent(objective)
+func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg domain.Config, models ModelOverride, kind string, complexity int) (domain.Turn, int, []domain.Step, error) {
 	hint, review := executionHint(objective, kind, complexity)
 	if domain.IsAstra(models.ChatGPT) || domain.IsAstra(models.Codex) {
 		return domain.Turn{}, 0, nil, fmt.Errorf("automatic execution excludes Astra")
@@ -66,7 +66,7 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 
 func executionHint(objective, kind string, complexity int) (mode domain.ExecutionMode, review bool) {
 	switch kind {
-	case "text", "architecture", "research", "planning", "summarization", "classification", "code_review":
+	case "text", repositorySearchKind, "architecture", "research", "planning", "summarization", "classification", "code_review":
 		return domain.ExecutionFast, false
 	}
 	s := strings.ToLower(objective)
@@ -200,4 +200,8 @@ func (e Engine) expandReview(ctx context.Context, t *domain.Task) (bool, error) 
 	final.Condition = "on_repair"
 	t.Config.Workflow = append(t.Config.Workflow, reviewer, fixer, recheck, final)
 	return true, nil
+}
+
+func repositoryRead(kind string) bool {
+	return kind == "architecture" || kind == "code_review" || kind == repositorySearchKind
 }

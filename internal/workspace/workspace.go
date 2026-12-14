@@ -286,7 +286,47 @@ type cachedSnippet struct {
 	value   string
 }
 
-func (cache SnippetCache) ContextSnippets(ctx context.Context, dir, objective, revision string, snap Snapshot, paths []string, budget int, architecture bool) map[string]string {
+var symbolWord = regexp.MustCompile(`\b[A-Z][A-Za-z0-9_]{2,63}\b|\b[A-Za-z][A-Za-z0-9_]+_[A-Za-z0-9_]+\b`)
+
+// SymbolFiles searches tracked files already admitted to the context file list.
+// Patterns come from user requests and are passed to Git as literal strings.
+func SymbolFiles(ctx context.Context, dir string, files []string, requests ...string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	var words []string
+	for _, request := range requests {
+		for _, match := range symbolWord.FindAllStringIndex(request, 12) {
+			// A capitalized sentence opener is usually prose.
+			if match[0] == 0 && !strings.Contains(request[match[0]:match[1]], "_") {
+				continue
+			}
+			word := request[match[0]:match[1]]
+			if !slices.Contains(words, word) {
+				words = append(words, word)
+			}
+		}
+	}
+	if len(words) == 0 {
+		return nil
+	}
+	args := []string{"grep", "-l", "-z", "-I", "-F", "-w", "--no-textconv"}
+	for _, word := range words[:min(len(words), 6)] {
+		args = append(args, "-e", word)
+	}
+	args = append(args, "--")
+	for _, file := range files {
+		args = append(args, ":(literal)"+file)
+	}
+	raw, err := git(ctx, dir, 32<<10, args...)
+	if err != nil {
+		return nil
+	}
+	matches := paths(raw)
+	return matches[:min(len(matches), 6)]
+}
+
+func (cache SnippetCache) ContextSnippets(ctx context.Context, dir, objective, revision string, snap Snapshot, paths, matched []string, budget int, architecture bool) map[string]string {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil
@@ -305,7 +345,7 @@ func (cache SnippetCache) ContextSnippets(ctx context.Context, dir, objective, r
 			continue
 		}
 		stem := strings.TrimSuffix(base, filepath.Ext(base))
-		if !strings.Contains(objective, base) &&
+		if !slices.Contains(matched, path) && !strings.Contains(objective, base) &&
 			!(architecture && (base == "readme.md" || base == "agents.md" || base == "go.mod" || base == "architecture.md" ||
 				(len(stem) >= 5 && strings.Contains(objective, stem)))) {
 			continue

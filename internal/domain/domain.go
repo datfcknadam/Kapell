@@ -144,16 +144,17 @@ type Exchange struct {
 }
 
 type Turn struct {
-	ReviewModel     string        `json:"review_model,omitempty"`
-	WriteModel      string        `json:"write_model,omitempty"`
-	Mode            ExecutionMode `json:"execution_mode,omitempty"`
-	ScopeFiles      int           `json:"scope_files,omitempty"`
-	ScopeComponents int           `json:"scope_components,omitempty"`
-	ScopeCheck      bool          `json:"scope_check,omitempty"`
-	Reason          string        `json:"route_reason,omitempty"`
-	Start           int           `json:"start"`
-	Objective       string        `json:"objective"`
-	Kind            string        `json:"kind"`
+	Classification  *Classification `json:"classification,omitempty"`
+	ReviewModel     string          `json:"review_model,omitempty"`
+	WriteModel      string          `json:"write_model,omitempty"`
+	Mode            ExecutionMode   `json:"execution_mode,omitempty"`
+	ScopeFiles      int             `json:"scope_files,omitempty"`
+	ScopeComponents int             `json:"scope_components,omitempty"`
+	ScopeCheck      bool            `json:"scope_check,omitempty"`
+	Reason          string          `json:"route_reason,omitempty"`
+	Start           int             `json:"start"`
+	Objective       string          `json:"objective"`
+	Kind            string          `json:"kind"`
 }
 
 type Handoff struct {
@@ -294,6 +295,7 @@ type Request struct {
 	TaskID                                    string
 	Step                                      int
 	OutputSchema                              json.RawMessage
+	MaxOutputTokens                           int
 	ExplicitModel                             bool
 	Role                                      string
 	PaidReservation                           int64
