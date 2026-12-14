@@ -205,9 +205,22 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 	var turn codexTurn
 	var usageUpdates, lastTotal int64
 	var turnID string
+	toolItems := map[string]bool{}
+	countTool := func(item struct{ ID, Type string }) {
+		switch item.Type {
+		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall":
+			if item.ID != "" {
+				toolItems[item.ID] = true
+			}
+		}
+	}
 	finish := func(err error) (domain.Response, error) {
 		if usageUpdates > 0 {
 			turn.Usage.UsageUpdates = &usageUpdates
+		}
+		if turnID != "" {
+			count := int64(len(toolItems))
+			turn.Usage.ToolCalls = &count
 		}
 		turn.Usage.ModelResponses = codexModelResponses(c.sessionsDir, c.rolloutPath, turn.Session, turnID)
 		var limit domain.LimitError
@@ -233,11 +246,17 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 		var event struct {
 			ThreadID, TurnID string
 			ToModel          string
-			Item             codexItem
-			Turn             struct {
+			Item             struct {
+				codexItem
+				ID string
+			}
+			Turn struct {
 				ID, Status string
 				Error      *struct{ Message string }
-				Items      []codexItem
+				Items      []struct {
+					codexItem
+					ID string
+				}
 			}
 			TokenUsage struct{ Total appTokenCount }
 			Error      struct{ Message string }
@@ -278,8 +297,9 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 				return
 			}
 			kind = "item.started"
+			countTool(struct{ ID, Type string }{event.Item.ID, event.Item.Type})
 			if msg.Method == "item/completed" {
-				turn.item(event.Item)
+				turn.item(event.Item.codexItem)
 				kind = "item.completed"
 			}
 		case "error":
@@ -290,7 +310,8 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 				return
 			}
 			for _, item := range event.Turn.Items {
-				turn.item(item)
+				countTool(struct{ ID, Type string }{item.ID, item.Type})
+				turn.item(item.codexItem)
 			}
 			if r.Session == "" {
 				turn.Usage = codexUsage(totals.InputTokens, totals.OutputTokens, totals.CachedInputTokens, totals.ReasoningOutputTokens)

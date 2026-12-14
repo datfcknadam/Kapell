@@ -34,6 +34,7 @@ type Engine struct {
 }
 
 type Options struct {
+	NativeEscalate    bool
 	FollowUp          string
 	Models            ModelOverride
 	Budget            int64
@@ -112,6 +113,12 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		return t, err
 	}
 	save := func() error { return e.Store.Save(&t, owner) }
+	if opt.NativeEscalate && (t.Native == nil || t.Native.Escalated || t.State != "waiting_for_user" || t.Native.Escalation == "") {
+		return t, errors.New("no native escalation is awaiting authorization")
+	}
+	if t.Native != nil && len(opt.Workflow) > 0 {
+		return t, errors.New("native execution has a fixed workflow")
+	}
 	if opt.FollowUp != "" {
 		if err := e.appendTurn(ctx, &t, opt.FollowUp, opt.Models); err != nil {
 			return t, err
@@ -268,6 +275,28 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 	if t.SelfHosting {
 		if err := workspace.SelfChanges(runCtx, t.Worktree, t.Revision); err != nil {
 			return finish("failed", err.Error())
+		}
+	}
+	if t.Native != nil && !t.Native.Escalated {
+		if opt.NativeEscalate {
+			if err := e.authorizeNative(runCtx, &t); err != nil {
+				return t, err
+			}
+			if err := save(); err != nil {
+				return t, err
+			}
+		} else {
+			state, message, err := e.runNative(runCtx, &t, save)
+			if requested.Load() {
+				return finish("cancelled", "task cancelled")
+			}
+			if errors.Is(context.Cause(runCtx), errTaskTimeBudget) {
+				return finish("waiting_for_budget", errTaskTimeBudget.Error())
+			}
+			if err != nil {
+				return t, err
+			}
+			return finish(state, message)
 		}
 	}
 	for i := range t.Attempts {
@@ -1167,6 +1196,9 @@ type promptContext struct {
 
 func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string, string, error) {
 	step := t.Config.Workflow[i]
+	if t.Native != nil && t.Native.Escalated && step.Writes() {
+		return nativeHandoff(ctx, t)
+	}
 	var snap workspace.Snapshot
 	turn := currentTurn(t)
 	adaptive := turn != nil && turn.Mode != ""

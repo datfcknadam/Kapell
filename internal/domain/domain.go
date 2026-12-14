@@ -49,6 +49,7 @@ type ProviderConfig struct {
 }
 
 type Config struct {
+	Native        *NativeConfig             `yaml:"native,omitempty" json:"native,omitempty"`
 	Execution     ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
 	Resources     ResourceBudget            `yaml:"resources,omitempty" json:"resources,omitempty"`
 	Routing       RoutingPolicy             `yaml:"routing,omitempty" json:"routing,omitempty"`
@@ -63,6 +64,11 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
+	if c.Native != nil {
+		if err := c.Native.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := c.Execution.Validate(); err != nil {
 		return err
 	}
@@ -174,6 +180,7 @@ type Handoff struct {
 }
 
 type Usage struct {
+	ToolCalls       *int64   `json:"observed_tool_calls,omitempty"`
 	ModelResponses  *int64   `json:"model_responses,omitempty"`
 	UsageUpdates    *int64   `json:"usage_updates,omitempty"`
 	Scope           string   `json:"scope,omitempty"`
@@ -187,6 +194,7 @@ type Usage struct {
 }
 
 type Attempt struct {
+	EstimatedInput int       `json:"estimated_input_tokens,omitempty"`
 	Validation     *bool     `json:"validation_passed,omitempty"`
 	Kind           string    `json:"kind,omitempty"`
 	Authorization  string    `json:"authorization,omitempty"`
@@ -245,6 +253,7 @@ type SelfTestRun struct {
 }
 
 type Task struct {
+	Native           *NativeState     `json:"native,omitempty"`
 	SelfTests        []SelfTestRun    `json:"self_tests,omitempty"`
 	SelfHosting      bool             `json:"self_hosting,omitempty"`
 	ChangedFileCount *int             `json:"changed_file_count,omitempty"`

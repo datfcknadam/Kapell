@@ -29,6 +29,22 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 		return domain.Task{}, err
 	}
 	cfg.Resources = defaultResources().With(cfg.Resources)
+	if cfg.Execution == domain.ExecutionNative {
+		nativeCfg := domain.NativeConfig{}
+		if cfg.Native != nil {
+			nativeCfg = *cfg.Native
+		}
+		nativeCfg = nativeCfg.Defaults()
+		if err := nativeCfg.Validate(); err != nil {
+			return domain.Task{}, err
+		}
+		if nativeCfg.Enabled != nil && !*nativeCfg.Enabled {
+			return domain.Task{}, errors.New("native mode is disabled by configuration")
+		}
+		cfg.Native = &nativeCfg
+		cfg.Resources.MaxTurns = min(cfg.Resources.MaxTurns, nativeCfg.Execution.Turns)
+		cfg.Routing.Policy, cfg.Routing.AllowPremiumModels, cfg.Routing.AllowPremiumFallback = "economy", false, false
+	}
 	if err := cfg.Execution.Validate(); err != nil {
 		return domain.Task{}, err
 	}
@@ -52,6 +68,9 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 			return t, err
 		}
 		t.Turns = []domain.Turn{turn}
+		if turn.Mode == domain.ExecutionNative {
+			t.Native = &domain.NativeState{}
+		}
 		t.RepoHint = t.Repo
 		return e.createAuto(t, turn.Kind, complexity)
 	}
@@ -111,6 +130,9 @@ func autoSteps(objective string, models ModelOverride) (string, int, []domain.St
 }
 
 func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride) error {
+	if t.Native != nil || models.Mode == domain.ExecutionNative {
+		return errors.New("start a new task for native execution")
+	}
 	if !t.Automatic || t.State != "completed" {
 		return errors.New("continue a completed automatic task; resume an unfinished task first")
 	}

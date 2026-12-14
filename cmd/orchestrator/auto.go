@@ -50,7 +50,7 @@ func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 			return runTask(cmd, e, t.ID, workflow.Options{})
 		})}
 	c.Flags().BoolVar(&prepare, "prepare", false, "save the plan without calling a provider")
-	c.Flags().StringVar(&mode, "mode", "", "execution mode: auto, fast, direct, deep")
+	c.Flags().StringVar(&mode, "mode", "", "execution mode: auto, fast, native, direct, deep")
 	c.Flags().StringVar(&repo, "repo", ".", "target Git repository")
 	c.Flags().StringVar(&follow, "continue", "", "append a turn to a completed automatic task")
 	c.Flags().StringVar(&models.ChatGPT, "chatgpt-model", "", "override the ChatGPT catalog model")
@@ -83,6 +83,6 @@ func inspectCommand(state stateCommand) *cobra.Command {
 					previous[a.Step] = a
 				}
 			}
-			return printJSON(cmd.OutOrStdout(), map[string]any{"task": summary(t), "turns": t.Turns, "stages": t.Config.Workflow, "calls": calls, "results": t.Results, "observed_usage": taskMetrics(t), "self_tests": t.SelfTests})
+			return printJSON(cmd.OutOrStdout(), map[string]any{"task": summary(t), "turns": t.Turns, "stages": t.Config.Workflow, "calls": calls, "results": t.Results, "observed_usage": taskMetrics(t), "self_tests": t.SelfTests, "native": t.Native})
 		})}
 }

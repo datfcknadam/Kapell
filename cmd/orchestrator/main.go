@@ -106,7 +106,7 @@ func command() *cobra.Command {
 			return runTask(cmd, e, task.ID, workflow.Options{})
 		})}
 	run.Flags().StringVar(&repo, "repo", ".", "target Git repository")
-	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, fast, direct, deep")
+	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, fast, native, direct, deep")
 	root.AddCommand(run)
 	root.AddCommand(autoCommand(state, policy))
 	root.AddCommand(inspectCommand(state), reviewCommand(state), selfCommand(state, func() string { return dir }))
@@ -160,6 +160,7 @@ func command() *cobra.Command {
 			}
 			return runTask(cmd, e, args[0], opts)
 		})}
+	resume.Flags().BoolVar(&opts.NativeEscalate, "native-escalate", false, "authorize Codex using the existing native handoff and remaining budget")
 	resume.Flags().BoolVar(&opts.AcceptInterrupted, "accept-interrupted", false, "inspect and accept the current worktree for validation")
 	resume.Flags().BoolVar(&opts.RetryInterrupted, "retry-interrupted", false, "inspect the worktree and authorize retrying the pending write")
 	resume.Flags().Int64Var(&opts.Budget, "budget-microusd", 0, "raise the budget of a task with paid access already authorized")

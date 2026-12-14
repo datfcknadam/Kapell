@@ -39,6 +39,9 @@ func (e Engine) Queue(id string, steps []domain.Step) error {
 	if err != nil {
 		return err
 	}
+	if t.Native != nil {
+		return errors.New("native execution has a fixed workflow")
+	}
 	if t.Terminal() {
 		return errors.New("task has already finished")
 	}

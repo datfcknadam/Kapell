@@ -41,6 +41,15 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 			turn.Reason = "objective describes a broad or high-risk change"
 		}
 	}
+	if turn.Mode == domain.ExecutionNative {
+		if hint == domain.ExecutionDeep {
+			return turn, 0, nil, fmt.Errorf("native requires a localized code change; use direct or deep")
+		}
+		if models.ChatGPT != "" && models.ChatGPT != nativeModel {
+			return turn, 0, nil, fmt.Errorf("native currently uses %s with low effort", nativeModel)
+		}
+		turn.WriteModel = nativeModel
+	}
 	if turn.Mode != domain.ExecutionFast {
 		if len(cfg.Checks) == 0 {
 			return turn, 0, nil, fmt.Errorf("code changes require configured local checks")
@@ -51,6 +60,9 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 				return turn, 0, nil, err
 			}
 			turn.ScopeFiles, turn.ScopeComponents = len(files), componentCount(files)
+			if turn.Mode == domain.ExecutionNative && (turn.ScopeComponents > 1 || turn.ScopeFiles > cfg.Native.Execution.Files) {
+				return turn, 0, nil, fmt.Errorf("requested paths exceed the native change scope")
+			}
 			if turn.ScopeCheck && (turn.ScopeFiles >= 3 || turn.ScopeComponents > 1) {
 				turn.Mode, turn.ScopeCheck = domain.ExecutionDeep, false
 				turn.Reason = fmt.Sprintf("Git matched %d requested files in %d components", turn.ScopeFiles, turn.ScopeComponents)
@@ -92,6 +104,9 @@ func executionSteps(mode domain.ExecutionMode, kind string, review bool, models 
 			return []domain.Step{read("reviewer")}
 		}
 		return []domain.Step{read("analyst")}
+	}
+	if mode == domain.ExecutionNative {
+		return []domain.Step{{Role: "implementer", Provider: "auto", Model: nativeModel, Attempts: 1}, test}
 	}
 	if mode == domain.ExecutionDirect {
 		if kind == "compilation" {

@@ -37,10 +37,7 @@ func SelfChanges(ctx context.Context, dir, revision string) error {
 		return err
 	}
 	for _, name := range append(paths(changed), paths(untracked)...) {
-		allowed := name == "cmd/orchestrator/tui.go" ||
-			strings.HasPrefix(name, "docs/") && strings.HasSuffix(name, ".md") ||
-			strings.HasPrefix(name, "cmd/orchestrator/") && strings.HasSuffix(name, "_test.go")
-		if !allowed {
+		if !SelfPathAllowed(name) {
 			return fmt.Errorf("self-hosting changes to %q require separate approval", name)
 		}
 		info, err := os.Lstat(filepath.Join(dir, name))
@@ -49,4 +46,10 @@ func SelfChanges(ctx context.Context, dir, revision string) error {
 		}
 	}
 	return nil
+}
+
+func SelfPathAllowed(name string) bool {
+	return name == "cmd/orchestrator/tui.go" ||
+		strings.HasPrefix(name, "docs/") && strings.HasSuffix(name, ".md") ||
+		strings.HasPrefix(name, "cmd/orchestrator/") && strings.HasSuffix(name, "_test.go")
 }
