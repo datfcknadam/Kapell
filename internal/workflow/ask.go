@@ -135,7 +135,8 @@ func (e Engine) AskWithResources(ctx context.Context, prompt, model string, poli
 	if quotaErr == nil {
 		attempt.QuotaAfter = &after
 	}
-	task = domain.Task{ID: id, State: state, Kind: kind, Complexity: 1, Created: started, ExecutionStarted: started, Attempts: []domain.Attempt{attempt}, Message: attempt.Failure,
+	count := 0
+	task = domain.Task{ID: id, State: state, ChangedFileCount: &count, FinishedAt: time.Now(), Kind: kind, Complexity: 1, Created: started, ExecutionStarted: started, Attempts: []domain.Attempt{attempt}, Message: attempt.Failure,
 		Handoff: domain.Handoff{TaskID: id, Objective: workspace.Clean(prompt)}, Results: map[int]domain.Result{0: {Text: workspace.Clean(response.Text), Passed: state == "completed"}},
 		Config: domain.Config{Routing: policy, Resources: resources, ContextBytes: 16000, Providers: map[string]domain.ProviderConfig{chatGPTPlan: {Kind: chatGPTPlan}}, Workflow: []domain.Step{{Role: "analyst", Provider: chatGPTPlan, Model: model, Attempts: 1}}},
 	}

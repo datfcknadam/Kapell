@@ -173,6 +173,7 @@ func Relevant(ctx context.Context, dir string) ([]string, error) {
 }
 
 type Snapshot struct {
+	FileCount   int
 	Fingerprint string
 	Digests     map[string]string
 	Files       []string
@@ -192,6 +193,7 @@ func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot
 	files := append(paths(changed), paths(untracked)...)
 	slices.Sort(files)
 	files = slices.Compact(files)
+	snap.FileCount = len(files)
 	status, err := Git(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
 		return snap, err

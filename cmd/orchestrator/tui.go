@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,16 +25,27 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 			defer stop()
 			var selected, active, notice string
 			var models workflow.ModelOverride
+			var reviewedID, fingerprint, diffText string
+			diffOffset := 0
+			project, _, _ := workspace.Locate(session, repo)
 			var running chan error
 			defer func() {
 				if running != nil {
-					_ = e.Store.Cancel(active)
 					stop()
 					<-running
 				}
 			}()
 			if len(args) > 0 {
 				selected = args[0]
+				task, err := e.Store.Get(selected)
+				if err != nil {
+					return err
+				}
+				if task.Repo != "" {
+					project, repo = task.Repo, task.Repo
+				} else if task.RepoHint != "" {
+					project, repo = task.RepoHint, task.RepoHint
+				}
 			}
 			commands := make(chan string)
 			go func() {
@@ -57,6 +69,11 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if project != "" {
+					tasks = slices.DeleteFunc(tasks, func(t domain.Task) bool {
+						return t.Repo != project && t.RepoHint != project && t.ID != selected
+					})
+				}
 				index := 0
 				for i, t := range tasks {
 					if t.ID == selected {
@@ -67,7 +84,14 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 				if len(tasks) > 0 {
 					selected = tasks[index].ID
 				}
-				frame := buildFrame(tasks, index, view) + termText(notice, 240) + "\n> "
+				frame := buildFrame(tasks, index, view)
+				if view == "diff" && reviewedID == selected {
+					lines := strings.Split(diffText, "\n")
+					var page strings.Builder
+					writeLines(&page, strings.Join(lines[diffOffset:], "\n"), 20)
+					frame += page.String()
+				}
+				frame += termText(notice, 240) + "\n> "
 				if dirty || frame != last {
 					fmt.Fprint(out, "\x1b[2J\x1b[H", frame)
 					last, dirty = frame, false
@@ -89,6 +113,43 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 					switch key {
 					case "events", "tests", "usage", "result":
 						view = key
+					case "diff":
+						if len(tasks) == 0 {
+							continue
+						}
+						snap, err := taskDiff(cmd, tasks[index])
+						if err != nil {
+							notice = err.Error()
+							continue
+						}
+						view, reviewedID, fingerprint, diffOffset = "diff", selected, snap.Fingerprint, 0
+						diffText = strings.Join(snap.Files, "\n") + "\n" + snap.Diff
+						notice = fmt.Sprintf("%d changed files · next/prev to page · full changes in %s", snap.FileCount, tasks[index].Worktree)
+					case "next", "prev":
+						if view == "diff" && reviewedID == selected {
+							if key == "next" && diffOffset+20 <= strings.Count(diffText, "\n") {
+								diffOffset += 20
+							}
+							if key == "prev" {
+								diffOffset = max(0, diffOffset-20)
+							}
+						}
+					case "/accept", "/reject":
+						if len(tasks) == 0 {
+							continue
+						}
+						outcome, reviewed := "rejected", ""
+						if key == "/accept" {
+							outcome = "accepted"
+							if reviewedID == selected {
+								reviewed = fingerprint
+							}
+						}
+						if err := e.Review(session, selected, outcome, reviewed); err != nil {
+							notice = err.Error()
+						} else {
+							notice = "Result " + outcome
+						}
 					case "/cancel":
 						id := active
 						if id == "" && len(tasks) > 0 && !tasks[index].Terminal() {
@@ -97,6 +158,11 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 						if id != "" {
 							if err := e.Store.Cancel(id); err != nil {
 								notice = err.Error()
+							} else if active == "" {
+								_, err := e.Run(session, id, workflow.Options{})
+								if err != nil {
+									notice = err.Error()
+								}
 							}
 						}
 					default:
@@ -111,6 +177,10 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 						case "/model":
 							provider, model, _ := strings.Cut(arg, " ")
 							model = strings.TrimSpace(model)
+							if model == "" {
+								notice = "Use /model chatgpt|codex <slug|auto>"
+								continue
+							}
 							if model == "auto" {
 								model = ""
 							}
@@ -126,6 +196,10 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 							notice = "Model override updated"
 							continue
 						}
+						if strings.HasPrefix(name, "/") && !slices.Contains([]string{"/ask", "/new", "/send", "/resume"}, name) {
+							notice = "Unknown command"
+							continue
+						}
 						if key == "" {
 							continue
 						}
@@ -134,13 +208,29 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 							continue
 						}
 						opts := workflow.Options{Models: models}
-						if name == "/resume" && selected == "" {
-							continue
+						if name == "/resume" {
+							if selected == "" || tasks[index].Terminal() {
+								notice = "Select an unfinished task."
+								continue
+							}
+							switch arg {
+							case "accept":
+								opts.AcceptInterrupted = true
+							case "retry":
+								opts.RetryInterrupted = true
+							case "":
+							default:
+								notice = "Use /resume [accept|retry]"
+								continue
+							}
 						}
-						if name == "/new" || selected == "" || name != "/resume" && !tasks[index].Automatic {
+						if name == "/ask" || name == "/new" || selected == "" || name != "/resume" && !tasks[index].Automatic {
 							prompt := key
-							if name == "/new" || name == "/send" {
+							if name == "/ask" || name == "/new" || name == "/send" {
 								prompt = arg
+							}
+							if name == "/ask" && prompt != "" {
+								prompt = "Explain this codebase. " + prompt
 							}
 							cfg, err := readAutoConfig(policy(), cmd.Flags().Changed("config"))
 							if err != nil {
@@ -162,6 +252,7 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 								continue
 							}
 						}
+						reviewedID, fingerprint = "", ""
 						active = selected
 						running = make(chan error, 1)
 						notice, view = "Running", "result"
@@ -199,12 +290,59 @@ func buildFrame(tasks []domain.Task, index int, view string) string {
 		t := tasks[index]
 		line("%s  %d/%d steps", t.ID, len(t.Results), len(t.Config.Workflow))
 		line("%s", termText(t.Message, 160))
+		if len(t.Turns) > 0 {
+			turn := t.Turns[len(t.Turns)-1]
+			line("Mode %s · %s", known(string(turn.Mode)), termText(turn.Reason, 160))
+		}
+		if len(t.Escalations) > 0 {
+			line("Escalation · %s", termText(t.Escalations[len(t.Escalations)-1].Reason, 160))
+		}
+		usage := taskMetrics(t)
+		line("Provider turns %d · observed input %s · output %s", usage.ProviderTurns, observed(usage.Input), observed(usage.Output))
+		if len(t.Decisions) > 0 && t.Decisions[len(t.Decisions)-1].Turn == len(t.Turns) {
+			line("Result %s", t.Decisions[len(t.Decisions)-1].Outcome)
+		}
 		if t.State == "testing" {
-			line("tester  local")
-		} else if len(t.Attempts) > 0 {
+			line("Stage tester · local")
+		} else {
+			line("Stage %s", t.State)
+		}
+		if len(t.Attempts) > 0 {
 			a := t.Attempts[len(t.Attempts)-1]
-			line("%s  %s/%s  %s", t.Config.Workflow[a.Step].Role, a.Provider, termText(a.Model, 60), a.Status)
+			line("%s/%s · effort %s · transport %s · %s", a.Provider, termText(known(a.Model), 60), known(a.Effort), known(a.Transport), a.Status)
+			if a.ReportedModel != "" && a.ReportedModel != a.Model || a.ReportedEffort != "" && a.ReportedEffort != a.Effort {
+				line("Provider reported model %s · effort %s", termText(known(a.ReportedModel), 60), termText(known(a.ReportedEffort), 24))
+			}
 			line("%s", termText(a.Reason, 160))
+			quota := a.QuotaAfter
+			if quota == nil || quota.State == "unknown" && len(quota.Windows) == 0 && quota.ResetsAt.IsZero() {
+				quota = a.QuotaBefore
+			}
+			if quota == nil {
+				line("Quota unknown")
+			} else {
+				line("Quota %s · %s", known(quota.State), known(string(quota.Scope)))
+				if !quota.ResetsAt.IsZero() {
+					line("Reset %s", quota.ResetsAt.Local().Format(time.RFC3339))
+				}
+				var names []string
+				for name := range quota.Windows {
+					names = append(names, name)
+				}
+				slices.Sort(names)
+				for _, name := range names {
+					window := quota.Windows[name]
+					used := "unknown"
+					if window.UsedPercent != nil {
+						used = fmt.Sprintf("%d%%", *window.UsedPercent)
+					}
+					reset := "unknown"
+					if !window.ResetsAt.IsZero() {
+						reset = window.ResetsAt.Local().Format(time.RFC3339)
+					}
+					line("%s · reported used %s · reset %s", termText(name, 60), used, reset)
+				}
+			}
 		}
 		line("")
 		switch view {
@@ -217,12 +355,16 @@ func buildFrame(tasks []domain.Task, index int, view string) string {
 				}
 			}
 		case "tests":
+			for _, run := range t.SelfTests[max(0, len(t.SelfTests)-3):] {
+				line("Self tests · passed=%t · %dms · %s", run.Passed, run.DurationMS, termText(run.Digest, 12))
+			}
 			for i, s := range t.Config.Workflow {
 				if r, ok := t.Results[i]; ok && s.Role == "tester" && !r.Skipped {
 					line("Step %d  passed=%t", i+1, r.Passed)
 					writeLines(&out, r.Text, 5)
 				}
 			}
+		case "diff":
 		case "usage":
 			for _, a := range t.Attempts[max(0, len(t.Attempts)-10):] {
 				line("%s  %s  in %s  out %s  cache %s  reasoning %s  %dms", a.Provider, termText(a.Model, 60), observed(a.Usage.Input), observed(a.Usage.Output), observed(a.Usage.Cached), observed(a.Usage.Reasoning), a.DurationMS)
@@ -236,8 +378,15 @@ func buildFrame(tasks []domain.Task, index int, view string) string {
 			}
 		}
 	}
-	line("\nTask number · result · events · tests · usage · /new <prompt> · /send <prompt> · /resume · /cancel · /model <provider> <slug|auto> · q")
+	line("\nTask number · result · events · tests · usage · diff · /accept · /reject · /ask <question> · /new <prompt> · /send <prompt> · /resume [accept|retry] · /cancel · /model <provider> <slug|auto> · q")
 	return out.String()
+}
+
+func known(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	return s
 }
 
 func observed(value *int64) string {

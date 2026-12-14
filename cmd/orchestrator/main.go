@@ -109,7 +109,7 @@ func command() *cobra.Command {
 	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, fast, direct, deep")
 	root.AddCommand(run)
 	root.AddCommand(autoCommand(state, policy))
-	root.AddCommand(inspectCommand(state))
+	root.AddCommand(inspectCommand(state), reviewCommand(state), selfCommand(state, func() string { return dir }))
 	var askModel string
 	ask := &cobra.Command{Use: "ask <prompt>", Short: "Run a text request directly through your ChatGPT plan", Args: cobra.ExactArgs(1),
 		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {
@@ -293,6 +293,13 @@ func summary(t domain.Task) map[string]any {
 	}
 	if len(t.Escalations) > 0 {
 		report["escalations"] = t.Escalations
+	}
+	report["kind"], report["changed_files"] = t.Kind, t.ChangedFileCount
+	if !t.FinishedAt.IsZero() && !t.ExecutionStarted.IsZero() {
+		report["elapsed_ms"] = t.FinishedAt.Sub(t.ExecutionStarted).Milliseconds()
+	}
+	if len(t.Decisions) > 0 {
+		report["decisions"] = t.Decisions
 	}
 	return report
 }
@@ -534,6 +541,17 @@ func (m metrics) add(a domain.Attempt, manual bool) metrics {
 	m.UsageUpdates = sum(m.UsageUpdates, a.Usage.UsageUpdates)
 	m.CostUSD = sum(m.CostUSD, a.Usage.CostUSD)
 	return m
+}
+
+func taskMetrics(t domain.Task) (total metrics) {
+	for _, a := range t.Attempts {
+		manual := t.Config.Providers[a.Provider].Kind == "chatgpt"
+		total = total.add(a, manual)
+		if a.Step >= 0 && a.Step < len(t.Config.Workflow) && t.Config.Workflow[a.Step].Role == "fixer" && a.Status != "not_started" && !manual {
+			total.Repairs++
+		}
+	}
+	return total
 }
 
 func sum[T ~int64 | ~float64](a, b *T) *T {

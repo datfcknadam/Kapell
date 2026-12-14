@@ -229,28 +229,49 @@ type Event struct {
 	Message string    `json:"message"`
 }
 
+type ReviewDecision struct {
+	Outcome     string    `json:"outcome"`
+	At          time.Time `json:"at"`
+	Fingerprint string    `json:"fingerprint,omitempty"`
+	Turn        int       `json:"turn"`
+}
+
+type SelfTestRun struct {
+	Digest      string    `json:"sha256"`
+	Fingerprint string    `json:"fingerprint"`
+	At          time.Time `json:"at"`
+	DurationMS  int64     `json:"duration_ms"`
+	Passed      bool      `json:"passed"`
+}
+
 type Task struct {
-	ExecutionStarted time.Time      `json:"execution_started_at,omitzero"`
-	Escalations      []Escalation   `json:"escalations,omitempty"`
-	Automatic        bool           `json:"automatic,omitempty"`
-	RepoHint         string         `json:"repo_hint,omitempty"`
-	Turns            []Turn         `json:"turns,omitempty"`
-	ID               string         `json:"id"`
-	State            string         `json:"state"`
-	Repo             string         `json:"repo"`
-	Revision         string         `json:"revision"`
-	Worktree         string         `json:"worktree"`
-	Kind             string         `json:"kind"`
-	Complexity       int            `json:"complexity"`
-	Config           Config         `json:"config"`
-	Handoff          Handoff        `json:"handoff"`
-	Results          map[int]Result `json:"results"`
-	Attempts         []Attempt      `json:"attempts"`
-	Events           []Event        `json:"events"`
-	PendingPrompt    string         `json:"pending_prompt,omitempty"`
-	PendingStep      int            `json:"pending_step,omitempty"`
-	Message          string         `json:"message,omitempty"`
-	Created          time.Time      `json:"created"`
+	SelfTests        []SelfTestRun    `json:"self_tests,omitempty"`
+	SelfHosting      bool             `json:"self_hosting,omitempty"`
+	ChangedFileCount *int             `json:"changed_file_count,omitempty"`
+	FinalFingerprint string           `json:"final_fingerprint,omitempty"`
+	FinishedAt       time.Time        `json:"finished_at,omitzero"`
+	Decisions        []ReviewDecision `json:"decisions,omitempty"`
+	ExecutionStarted time.Time        `json:"execution_started_at,omitzero"`
+	Escalations      []Escalation     `json:"escalations,omitempty"`
+	Automatic        bool             `json:"automatic,omitempty"`
+	RepoHint         string           `json:"repo_hint,omitempty"`
+	Turns            []Turn           `json:"turns,omitempty"`
+	ID               string           `json:"id"`
+	State            string           `json:"state"`
+	Repo             string           `json:"repo"`
+	Revision         string           `json:"revision"`
+	Worktree         string           `json:"worktree"`
+	Kind             string           `json:"kind"`
+	Complexity       int              `json:"complexity"`
+	Config           Config           `json:"config"`
+	Handoff          Handoff          `json:"handoff"`
+	Results          map[int]Result   `json:"results"`
+	Attempts         []Attempt        `json:"attempts"`
+	Events           []Event          `json:"events"`
+	PendingPrompt    string           `json:"pending_prompt,omitempty"`
+	PendingStep      int              `json:"pending_step,omitempty"`
+	Message          string           `json:"message,omitempty"`
+	Created          time.Time        `json:"created"`
 }
 
 func (t Task) Terminal() bool {

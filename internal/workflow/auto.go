@@ -146,6 +146,11 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return err
 	}
 	if root != "" && t.Worktree == "" {
+		selfHosting, err := workspace.IsKapell(ctx, root, revision)
+		if err != nil {
+			return err
+		}
+		t.SelfHosting = selfHosting
 		t.Repo, t.Revision, t.Worktree = root, revision, filepath.Join(e.Dir, "worktrees", t.ID)
 	}
 	turn.Start = len(t.Config.Workflow)
@@ -154,6 +159,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	t.Kind, t.Complexity = turn.Kind, complexity
 	t.Handoff.Objective = objective
 	t.State, t.Message = "pending", ""
+	t.FinishedAt, t.FinalFingerprint, t.ChangedFileCount = time.Time{}, "", nil
 	e.log(t, fmt.Sprintf("automatic workflow: %s, complexity %d", kind, complexity))
 	return nil
 }
