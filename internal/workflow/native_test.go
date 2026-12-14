@@ -89,7 +89,7 @@ func TestNativeWorkflow(t *testing.T) {
 				if tc.name == "additional context" && calls == 2 && !strings.Contains(r.Prompt, "func TestClamp") {
 					t.Error("requested symbol missing")
 				}
-				return domain.Response{Text: tc.replies[calls-1], Model: nativeModel, Effort: "low"}, nil
+				return domain.Response{ID: "resp_fixture", Text: tc.replies[calls-1], Model: nativeModel, Effort: "low"}, nil
 			}}
 			codex := testPlanProvider{caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true}, models: []domain.Model{{ID: nativeModel, Efforts: []string{"low"}}}, run: func(r domain.Request) (domain.Response, error) {
 				codexCalls++
@@ -120,6 +120,13 @@ func TestNativeWorkflow(t *testing.T) {
 			persisted, err := e.Store.Get(initial)
 			if err != nil || persisted.Native == nil || len(persisted.Attempts) != tc.wantSIWC || calls != tc.wantSIWC || codexCalls != 0 {
 				t.Fatalf("persisted=%+v SIWC=%d Codex=%d err=%v", persisted.Native, calls, codexCalls, err)
+			}
+			if tc.name == "shell rejected" {
+				diagnostics := persisted.Native.Diagnostics
+				if len(diagnostics) != 1 || diagnostics[0].Parse != "rejected" || diagnostics[0].ResponseID != "resp_fixture" ||
+					diagnostics[0].Body != "" || diagnostics[0].Reason == "" || diagnostics[0].Before == "" {
+					t.Fatalf("diagnostic lost after SQLite reload: %+v", diagnostics)
+				}
 			}
 			if strings.Contains(tc.name, "repair") && persisted.Native.Repairs != 1 {
 				t.Fatal("repair count should be one")

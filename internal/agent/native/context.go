@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"kapell/internal/benchtrace"
 	"kapell/internal/domain"
 	"kapell/internal/workspace"
 )
@@ -41,9 +42,13 @@ type repository struct {
 	root    *os.Root
 	files   []string
 	cache   workspace.SnippetCache
+	tracked int
+	ranked  []string
+	symbols map[string][]goSymbol
 }
 
 func openRepository(ctx context.Context, dir string, modified []string) (*repository, error) {
+	defer benchtrace.Start("discover_files")()
 	out, err := workspace.Git(ctx, dir, "ls-files", "-z")
 	if err != nil {
 		return nil, err
@@ -58,6 +63,10 @@ func openRepository(ctx context.Context, dir string, modified []string) (*reposi
 			r.files = append(r.files, name)
 			r.allowed[name] = true
 		}
+	}
+	if benchtrace.Enabled {
+		r.tracked = strings.Count(out, "\x00")
+		r.symbols = make(map[string][]goSymbol)
 	}
 	slices.Sort(r.files)
 	r.files = slices.Compact(r.files)
@@ -87,6 +96,7 @@ func (r *repository) regular(name string, newFile bool) error {
 }
 
 func (r *repository) read(name string) (string, error) {
+	defer benchtrace.Start("read_files")()
 	if !r.allowed[name] {
 		return "", fmt.Errorf("file is outside the tracked context: %q", name)
 	}
@@ -112,6 +122,15 @@ type goSymbol struct {
 	name    string
 	source  string
 	related []string
+}
+
+func (r *repository) index(name, source string) ([]goSymbol, string) {
+	defer benchtrace.Start("find_symbols")()
+	symbols, preamble := goSymbols(name, source)
+	if benchtrace.Enabled {
+		r.symbols[name] = symbols
+	}
+	return symbols, preamble
 }
 
 func goSymbols(name, source string) ([]goSymbol, string) {
@@ -185,6 +204,7 @@ func goSymbols(name, source string) ([]goSymbol, string) {
 }
 
 func (r *repository) search(ctx context.Context, query string) []string {
+	defer benchtrace.Start("find_files")()
 	out, err := workspace.Git(ctx, r.dir, "grep", "--cached", "-z", "-l", "-i", "-F", "-e", query, "--")
 	var matches []string
 	if err == nil {
@@ -198,17 +218,15 @@ func (r *repository) search(ctx context.Context, query string) []string {
 }
 
 type fragment struct {
-	path, text string
-	required   bool
+	path, text                  string
+	required                    bool
+	fingerprint, symbol, reason string
+	signature                   bool
 }
 
 func (r *repository) initial(ctx context.Context, objective, revision string, snap workspace.Snapshot) []fragment {
 	var fragments []fragment
-	for _, name := range []string{"AGENTS.md", "CONTRIBUTING.md"} {
-		if text, err := r.read(name); err == nil {
-			fragments = append(fragments, fragment{name, workspace.Clean(text), true})
-		}
-	}
+
 	var terms []string
 	objectiveWords := words.FindAllString(objective, -1)
 	for _, s := range objectiveWords {
@@ -259,6 +277,9 @@ func (r *repository) initial(ctx context.Context, objective, revision string, sn
 		}
 		return strings.Compare(a, b)
 	})
+	if benchtrace.Enabled {
+		r.ranked = ranked
+	}
 	ranked = ranked[:min(len(ranked), 24)]
 	var resolved []string
 	for _, name := range ranked {
@@ -269,7 +290,7 @@ func (r *repository) initial(ctx context.Context, objective, revision string, sn
 		if err != nil {
 			continue
 		}
-		syms, imports := goSymbols(name, text)
+		syms, imports := r.index(name, text)
 		var selected []string
 		var related []string
 		for _, sym := range syms {
@@ -281,7 +302,7 @@ func (r *repository) initial(ctx context.Context, objective, revision string, sn
 			}
 		}
 		if len(selected) > 0 {
-			fragments = append(fragments, fragment{name, workspace.Clean(imports + "\n\n" + strings.Join(selected, "\n\n")), explicit[name] && !strings.HasSuffix(name, "_test.go")})
+			fragments = append(fragments, fragment{path: name, text: imports + "\n\n" + strings.Join(selected, "\n\n"), required: explicit[name] && !strings.HasSuffix(name, "_test.go"), fingerprint: digest(text)})
 			var dependencies []string
 			for _, sym := range syms {
 				if slices.Contains(related, sym.name) && !slices.Contains(selected, sym.source) && !slices.Contains(dependencies, sym.source) {
@@ -289,7 +310,7 @@ func (r *repository) initial(ctx context.Context, objective, revision string, sn
 				}
 			}
 			if len(dependencies) > 0 {
-				fragments = append(fragments, fragment{name, workspace.Clean(strings.Join(dependencies, "\n\n")), false})
+				fragments = append(fragments, fragment{path: name, text: strings.Join(dependencies, "\n\n"), fingerprint: digest(text)})
 			}
 			for _, symbol := range related {
 				if len(resolved) >= 4 {
@@ -307,21 +328,23 @@ func (r *repository) initial(ctx context.Context, objective, revision string, sn
 					if err != nil {
 						continue
 					}
-					siblingSymbols, preamble := goSymbols(sibling, source)
+					siblingSymbols, preamble := r.index(sibling, source)
 					if index := slices.IndexFunc(siblingSymbols, func(s goSymbol) bool { return s.name == symbol }); index >= 0 {
-						fragments = append(fragments, fragment{sibling, workspace.Clean(preamble + "\n\n" + siblingSymbols[index].source), false})
+						fragments = append(fragments, fragment{path: sibling, text: preamble + "\n\n" + siblingSymbols[index].source, fingerprint: digest(source)})
 						break
 					}
 				}
 			}
 		} else if explicit[name] || len(terms) == 0 {
-			fragments = append(fragments, fragment{name, workspace.Limit(workspace.Clean(text), 1800), false})
+			fragments = append(fragments, fragment{path: name, text: workspace.Limit(text, 1800), fingerprint: digest(text)})
 		}
 	}
+	endRead := benchtrace.Start("read_cached_snippets")
 	snippets := r.cache.ContextSnippets(ctx, r.dir, objective, revision, snap, ranked, 1600, false)
+	endRead()
 	for _, name := range ranked {
 		if s, ok := snippets[name]; ok && !slices.ContainsFunc(fragments, func(f fragment) bool { return f.path == name }) {
-			fragments = append(fragments, fragment{name, s, false})
+			fragments = append(fragments, fragment{path: name, text: s})
 		}
 	}
 	return fragments
@@ -377,7 +400,7 @@ func (r *repository) tool(ctx context.Context, req domain.NativeRequest, snap wo
 		if err != nil {
 			return f, err
 		}
-		f.text = text
+		f.text, f.fingerprint = text, digest(text)
 	case "read_symbol", "find_symbol":
 		names := []string{req.Path}
 		if req.Type == "find_symbol" {
@@ -395,11 +418,11 @@ func (r *repository) tool(ctx context.Context, req domain.NativeRequest, snap wo
 			if err != nil {
 				continue
 			}
-			syms, imports := goSymbols(name, text)
+			syms, imports := r.index(name, text)
 			for _, sym := range syms {
 				if req.Symbol == sym.name {
 					f.path = name
-					f.text = imports + "\n\n" + sym.source
+					f.text, f.fingerprint, f.symbol = imports+"\n\n"+sym.source, digest(text), req.Symbol
 					return f, nil
 				}
 			}
@@ -415,6 +438,12 @@ func (r *repository) tool(ctx context.Context, req domain.NativeRequest, snap wo
 // One UTF-8/JSON byte per estimated token plus request-envelope headroom.
 // Actual token counts come from SIWC usage.
 func estimate(prompt string) int {
+	return estimatedPrompt(prompt) + inputEnvelopeHeadroom
+}
+
+const inputEnvelopeHeadroom = 128
+
+func estimatedPrompt(prompt string) int {
 	b, _ := json.Marshal(prompt)
-	return len(b) + 128
+	return len(b)
 }

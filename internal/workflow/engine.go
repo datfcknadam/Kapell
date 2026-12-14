@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"kapell/internal/benchtrace"
 	"kapell/internal/domain"
 	"kapell/internal/providers"
 	"kapell/internal/router"
@@ -112,7 +113,10 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 	if err != nil || (t.Terminal() && opt.FollowUp == "") {
 		return t, err
 	}
-	save := func() error { return e.Store.Save(&t, owner) }
+	save := func() error {
+		defer benchtrace.Start("save_state")()
+		return e.Store.Save(&t, owner)
+	}
 	if opt.NativeEscalate && (t.Native == nil || t.Native.Escalated || t.State != "waiting_for_user" || t.Native.Escalation == "") {
 		return t, errors.New("no native escalation is awaiting authorization")
 	}
@@ -193,7 +197,9 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		if message != "" {
 			t.Events = append(t.Events, domain.Event{At: time.Now(), Message: message})
 		}
+		endSave := benchtrace.Start("save_state")
 		err := e.Store.Finish(&t, owner)
+		endSave()
 		if err == nil && e.Log != nil && t.Message != "" {
 			fmt.Fprintln(e.Log, t.Message)
 		}
@@ -262,7 +268,10 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		}
 	}
 	if t.Worktree != "" && t.Kind != "text" {
-		if err := workspace.Prepare(runCtx, t.Repo, t.Revision, t.Worktree); err != nil {
+		endPrepare := benchtrace.Start("worktree_prepare")
+		err := workspace.Prepare(runCtx, t.Repo, t.Revision, t.Worktree)
+		endPrepare()
+		if err != nil {
 			if errors.Is(context.Cause(runCtx), errTaskTimeBudget) {
 				return finish("waiting_for_budget", errTaskTimeBudget.Error())
 			}
@@ -671,6 +680,7 @@ func timeout(step domain.Step) time.Duration {
 }
 
 func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domain.Result) {
+	defer benchtrace.Start("checks")()
 	started := time.Now()
 	defer func() { result.DurationMS = time.Since(started).Milliseconds() }()
 	ctx, cancel := context.WithTimeout(ctx, timeout(step))

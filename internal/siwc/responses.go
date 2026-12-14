@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"kapell/internal/benchtrace"
 	"kapell/internal/domain"
 )
 
@@ -28,10 +29,13 @@ func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort str
 	if !domain.NamedModel(model) || domain.AutomaticEffortLevel(effort) < 0 {
 		return result, errors.New("SIWC Responses requires an explicit model and bounded reasoning effort")
 	}
+	endAuth := benchtrace.Start("authorization")
 	access, err := c.accessToken(ctx)
+	endAuth()
 	if err != nil {
 		return result, err
 	}
+	endRequest := benchtrace.Start("prepare_http")
 	var format map[string]any
 	if len(schema) != 0 {
 		format = map[string]any{"format": map[string]any{
@@ -47,15 +51,19 @@ func (c *Client) RespondWithSchema(ctx context.Context, model, input, effort str
 		Text      map[string]any      `json:"text,omitempty"`
 	}{Model: model, Input: []map[string]string{{"role": "user", "content": input}}, Stream: true, Reasoning: map[string]string{"effort": effort}, Text: format})
 	if err != nil {
+		endRequest()
 		return result, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, resource+"/responses", bytes.NewReader(payload))
 	if err != nil {
+		endRequest()
 		return result, err
 	}
 	req.Header.Set("Authorization", "Bearer "+access)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	endRequest()
+	defer benchtrace.Start("inference")()
 	res, err := c.http.Do(req)
 	if err != nil {
 		return result, err
@@ -129,6 +137,7 @@ type streamEvent struct {
 		Code string `json:"code"`
 	} `json:"error"`
 	Response struct {
+		ID        string `json:"id"`
 		Model     string `json:"model"`
 		Reasoning struct {
 			Effort string `json:"effort"`
@@ -175,7 +184,7 @@ func readStream(body io.Reader) (domain.Response, error) {
 		case "response.output_text.delta":
 			text.WriteString(event.Delta)
 		case "response.completed":
-			result := domain.Response{Model: event.Response.Model, Effort: event.Response.Reasoning.Effort, Usage: responseUsage(event), TerminalEvent: event.Type}
+			result := domain.Response{ID: event.Response.ID, Model: event.Response.Model, Effort: event.Response.Reasoning.Effort, Usage: responseUsage(event), TerminalEvent: event.Type}
 			if event.Response.Status != "" && event.Response.Status != "completed" {
 				return result, errors.New("Responses terminal event has an unexpected status")
 			}
@@ -199,7 +208,7 @@ func readStream(body io.Reader) (domain.Response, error) {
 			if code == "subscription_sharing_usage_limit_exceeded" {
 				err = errors.Join(domain.LimitError{Shared: true}, err)
 			}
-			return domain.Response{Model: event.Response.Model, Usage: responseUsage(event), TerminalEvent: event.Type}, err
+			return domain.Response{ID: event.Response.ID, Model: event.Response.Model, Usage: responseUsage(event), TerminalEvent: event.Type}, err
 		}
 	}
 	if err := scanner.Err(); err != nil {

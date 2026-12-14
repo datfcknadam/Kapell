@@ -22,7 +22,7 @@ func TestResponsesUseSubscriptionAndTerminalUsage(t *testing.T) {
 			t.Errorf("wrong payload: %v", body)
 		}
 		return 200, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"KAPELL_OK\"}\n\n" +
-			"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"catalog-model\",\"reasoning\":{\"effort\":\"low\"},\"usage\":{\"input_tokens\":100,\"output_tokens\":8,\"input_tokens_details\":{\"cached_tokens\":80},\"output_tokens_details\":{\"reasoning_tokens\":2}}}}\n\n"
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\",\"model\":\"catalog-model\",\"reasoning\":{\"effort\":\"low\"},\"usage\":{\"input_tokens\":100,\"output_tokens\":8,\"input_tokens_details\":{\"cached_tokens\":80},\"output_tokens_details\":{\"reasoning_tokens\":2}}}}\n\n"
 	})
 	transport := c.http.Transport
 	c.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
@@ -34,7 +34,7 @@ func TestResponsesUseSubscriptionAndTerminalUsage(t *testing.T) {
 	})
 	saveFixture(t, c, profile{Access: "siwc-only", Scopes: requestedScopes, Expires: time.Now().Add(time.Hour)})
 	result, err := c.Respond(t.Context(), "catalog-model", "Reply with exactly KAPELL_OK", "low")
-	if err != nil || result.Text != "KAPELL_OK" || result.Model != "catalog-model" || result.Effort != "low" ||
+	if err != nil || result.Text != "KAPELL_OK" || result.ID != "resp_fixture" || result.Model != "catalog-model" || result.Effort != "low" ||
 		result.TerminalEvent != "response.completed" || result.Authorization != "siwc-oauth" || result.Usage.Uncached == nil || *result.Usage.Uncached != 20 || result.Usage.Reasoning == nil || *result.Usage.Reasoning != 2 {
 		t.Fatalf("%+v %v", result, err)
 	}

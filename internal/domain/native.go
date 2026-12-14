@@ -3,6 +3,9 @@ package domain
 import "errors"
 
 type NativeConfig struct {
+	Diagnostics struct {
+		SaveResponseBody bool `yaml:"save_response_body" json:"save_response_body"`
+	} `yaml:"diagnostics" json:"diagnostics"`
 	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Context struct {
 		Target int `yaml:"target_input_tokens" json:"target_input_tokens"`
@@ -53,24 +56,35 @@ func (c NativeConfig) Validate() error {
 	return nil
 }
 
+type NativePromptBudget struct {
+	EstimatedPrompt int `json:"estimated_prompt_tokens"`
+	InputHeadroom   int `json:"input_envelope_headroom"`
+	ReservedOutput  int `json:"reserved_output_tokens"`
+	Total           int `json:"estimated_total_budget"`
+	Required        int `json:"estimated_required_budget"`
+}
+
 type NativeState struct {
-	ValidationRuns     []Result        `json:"validation_runs,omitempty"`
-	Fingerprint        string          `json:"fingerprint,omitempty"`
-	InitialFingerprint string          `json:"initial_fingerprint,omitempty"`
-	Prompt             string          `json:"prompt,omitempty"`
-	Requests           []NativeRequest `json:"requests,omitempty"`
-	Seen               []string        `json:"seen,omitempty"`
-	Files              []string        `json:"context_files,omitempty"`
-	Modified           []string        `json:"modified_files,omitempty"`
-	Diagnosis          string          `json:"diagnosis,omitempty"`
-	Summary            string          `json:"summary,omitempty"`
-	Escalation         string          `json:"escalation,omitempty"`
-	Repairs            int             `json:"repairs"`
-	Tools              map[string]int  `json:"tools,omitempty"`
-	EstimatedInput     int             `json:"estimated_last_input_tokens,omitempty"`
-	AwaitingRepair     bool            `json:"awaiting_repair,omitempty"`
-	Validate           bool            `json:"validate,omitempty"`
-	Escalated          bool            `json:"escalated,omitempty"`
+	PromptBudget       *NativePromptBudget     `json:"prompt_budget,omitempty"`
+	Diagnostics        []NativeDiagnostic      `json:"diagnostics,omitempty"`
+	ContextDecisions   []NativeContextDecision `json:"context_decisions,omitempty"`
+	ValidationRuns     []Result                `json:"validation_runs,omitempty"`
+	Fingerprint        string                  `json:"fingerprint,omitempty"`
+	InitialFingerprint string                  `json:"initial_fingerprint,omitempty"`
+	Prompt             string                  `json:"prompt,omitempty"`
+	Requests           []NativeRequest         `json:"requests,omitempty"`
+	Seen               []string                `json:"seen,omitempty"`
+	Files              []string                `json:"context_files,omitempty"`
+	Modified           []string                `json:"modified_files,omitempty"`
+	Diagnosis          string                  `json:"diagnosis,omitempty"`
+	Summary            string                  `json:"summary,omitempty"`
+	Escalation         string                  `json:"escalation,omitempty"`
+	Repairs            int                     `json:"repairs"`
+	Tools              map[string]int          `json:"tools,omitempty"`
+	EstimatedInput     int                     `json:"estimated_last_input_tokens,omitempty"`
+	AwaitingRepair     bool                    `json:"awaiting_repair,omitempty"`
+	Validate           bool                    `json:"validate,omitempty"`
+	Escalated          bool                    `json:"escalated,omitempty"`
 }
 
 type NativeRequest struct {
@@ -78,4 +92,28 @@ type NativeRequest struct {
 	Path   string `json:"path,omitempty"`
 	Symbol string `json:"symbol,omitempty"`
 	Query  string `json:"query,omitempty"`
+}
+
+type NativeDiagnostic struct {
+	Attempt    int      `json:"attempt"`
+	ResponseID string   `json:"response_id,omitempty"`
+	Version    int      `json:"protocol_version"`
+	Parse      string   `json:"parse"`
+	Action     string   `json:"action,omitempty"`
+	Operations []string `json:"operations,omitempty"`
+	Outcome    string   `json:"outcome"`
+	Reason     string   `json:"reason,omitempty"`
+	Before     string   `json:"before"`
+	After      string   `json:"after,omitempty"`
+	Usage      Usage    `json:"usage"`
+	Body       string   `json:"body,omitempty"`
+}
+
+type NativeContextDecision struct {
+	Path     string `json:"path,omitempty"`
+	Symbol   string `json:"symbol,omitempty"`
+	Reason   string `json:"reason"`
+	Required bool   `json:"required"`
+	Included bool   `json:"included"`
+	Bytes    int    `json:"bytes,omitempty"`
 }

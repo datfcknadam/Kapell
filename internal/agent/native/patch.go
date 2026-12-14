@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path"
 	"regexp"
 	"slices"
@@ -39,12 +38,13 @@ func editable(name string, self bool) bool {
 	return false
 }
 
-func (r *repository) apply(ctx context.Context, revision, fingerprint, patch string, modified []string, maxFiles int, self bool) ([]string, error) {
+func (r *repository) planPatch(ctx context.Context, patch string, modified []string, maxFiles int, self bool) ([]fileEdit, error) {
 	if len(patch) > 32768 || !strings.HasSuffix(patch, "\n") || strings.ContainsAny(patch, "\x00\r") {
 		return nil, errors.New("patch must be a bounded newline-terminated Git diff")
 	}
 	lines := strings.Split(strings.TrimSuffix(patch, "\n"), "\n")
 	var touched []string
+	var files []fileEdit
 	for i := 0; i < len(lines); {
 		fields := strings.Split(lines[i], " ")
 		if len(fields) != 4 || fields[0] != "diff" || fields[1] != "--git" || !strings.HasPrefix(fields[2], "a/") {
@@ -68,29 +68,19 @@ func (r *repository) apply(ctx context.Context, revision, fingerprint, patch str
 		if i < len(lines) && indexHeader.MatchString(lines[i]) {
 			i++
 		}
-		if err := r.regular(name, newFile); err != nil {
+		f, err := r.editableFile(ctx, name, newFile)
+		if err != nil {
 			return nil, err
 		}
 		oldHeader := "--- a/" + name
-		var old []string
+		var old, after []string
 		if newFile {
 			oldHeader = "--- /dev/null"
-			_, err := workspace.Git(ctx, r.dir, "check-ignore", "--quiet", "--", name)
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-				return nil, fmt.Errorf("cannot add ignored or unverified file %q", name)
-			}
-		} else {
-			src, err := r.read(name)
-			if err != nil {
-				return nil, err
-			}
-			if src != "" && !strings.HasSuffix(src, "\n") {
+		} else if f.old != "" {
+			if !strings.HasSuffix(f.old, "\n") {
 				return nil, errors.New("patch base has no final newline")
 			}
-			if src != "" {
-				old = strings.Split(strings.TrimSuffix(src, "\n"), "\n")
-			}
+			old = strings.Split(strings.TrimSuffix(f.old, "\n"), "\n")
 		}
 		if i+2 >= len(lines) || lines[i] != oldHeader || lines[i+1] != "+++ b/"+name {
 			return nil, errors.New("invalid diff paths")
@@ -120,6 +110,7 @@ func (r *repository) apply(ctx context.Context, revision, fingerprint, patch str
 			if oldPos < oldEnd || oldPos+oldCount > len(old) || newPos != oldPos+delta {
 				return nil, errors.New("hunk coordinates differ from the current file")
 			}
+			after = append(after, old[oldEnd:oldPos]...)
 			i++
 			oldUsed, newUsed, contextLines := 0, 0, 0
 			for i < len(lines) && (oldUsed < oldCount || newUsed < newCount) {
@@ -136,9 +127,11 @@ func (r *repository) apply(ctx context.Context, revision, fingerprint, patch str
 					if line[0] == ' ' {
 						newUsed++
 						contextLines++
+						after = append(after, line[1:])
 					}
 				case '+':
 					newUsed++
+					after = append(after, line[1:])
 				default:
 					return nil, errors.New("invalid diff line")
 				}
@@ -148,7 +141,7 @@ func (r *repository) apply(ctx context.Context, revision, fingerprint, patch str
 				i++
 			}
 			if oldUsed != oldCount || newUsed != newCount || (!newFile && len(old) > 0 && contextLines == 0) {
-				return nil, errors.New("incomplete or context-free hunk")
+				return nil, fmt.Errorf("%s hunk %d: consumed old/new lines %d/%d, expected %d/%d; context lines %d", name, hunks+1, oldUsed, newUsed, oldCount, newCount, contextLines)
 			}
 			oldEnd, delta = oldPos+oldCount, delta+newCount-oldCount
 			hunks++
@@ -156,28 +149,14 @@ func (r *repository) apply(ctx context.Context, revision, fingerprint, patch str
 		if hunks == 0 {
 			return nil, errors.New("diff file has no hunks")
 		}
-	}
-	check := func() error {
-		snap, err := workspace.Changes(ctx, r.dir, revision, false)
-		if err != nil {
-			return err
+		after = append(after, old[oldEnd:]...)
+		if len(after) > 0 {
+			f.text = strings.Join(after, "\n") + "\n"
 		}
-		if snap.Fingerprint != fingerprint {
-			return errors.New("worktree changed since context was collected")
-		}
-		return nil
-	}
-	if err := check(); err != nil {
-		return nil, err
+		files = append(files, f)
 	}
 	if _, err := workspace.GitInput(ctx, r.dir, strings.NewReader(patch), "apply", "--check", "--whitespace=nowarn", "-"); err != nil {
 		return nil, err
 	}
-	if err := check(); err != nil {
-		return nil, err
-	}
-	if _, err := workspace.GitInput(ctx, r.dir, strings.NewReader(patch), "apply", "--whitespace=nowarn", "-"); err != nil {
-		return nil, err
-	}
-	return touched, nil
+	return files, nil
 }

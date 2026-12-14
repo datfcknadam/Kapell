@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kapell/internal/agent/native"
+	"kapell/internal/benchtrace"
 	"kapell/internal/domain"
 	"kapell/internal/workspace"
 )
@@ -63,7 +64,9 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 				return response, nativePause{"waiting_for_quota", sharedQuotaMessage}
 			}
 			probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+			endCatalog := benchtrace.Start("catalog")
 			models, err := provider.Models(probe)
+			endCatalog()
 			cancel()
 			if err != nil {
 				var limit domain.LimitError
@@ -139,7 +142,7 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 		}
 		return response, err
 	}
-	state, message, err := native.Run(ctx, t, native.Loop{Infer: infer, Save: save, Validate: func(ctx context.Context) domain.Result {
+	state, message, err := native.Run(ctx, t, native.Loop{Infer: infer, Save: save, StateDir: e.Dir, Validate: func(ctx context.Context) domain.Result {
 		return checks(ctx, t, t.Config.Workflow[1])
 	}})
 	var pause nativePause

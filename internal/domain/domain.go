@@ -337,6 +337,7 @@ type ProviderEvent struct {
 }
 
 type Response struct {
+	ID                           string
 	Authorization, TerminalEvent string
 	Text, Session, Model, Effort string
 	Usage                        Usage
