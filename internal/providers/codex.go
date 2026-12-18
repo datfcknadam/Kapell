@@ -94,8 +94,11 @@ func (a *adapter) codex(ctx context.Context, r domain.Request, emit func(domain.
 		return domain.Response{}, errors.New("Codex requires a permitted named model and bounded reasoning effort")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+	}
 	authCtx, stopAuth := context.WithTimeout(ctx, 5*time.Second)
 	err := a.codexLogin(authCtx, r.Directory)
 	stopAuth()
@@ -112,7 +115,49 @@ func (a *adapter) codex(ctx context.Context, r domain.Request, emit func(domain.
 }
 
 type codexItem struct {
-	Type, Text, Phase string
+	Type, Text, Phase, Command string
+	Changes                    []struct{ Path string }
+	CommandActions             []struct{ Type, Path string }
+}
+
+func codexActivity(kind, session string, item codexItem) domain.ProviderEvent {
+	ev := domain.ProviderEvent{Kind: kind, Session: session}
+	switch item.Type {
+	case "commandExecution", "command_execution":
+		ev.Operation = "Shell command"
+		if len(item.CommandActions) == 1 {
+			action := item.CommandActions[0]
+			switch action.Type {
+			case "read":
+				ev.Operation = "Reading " + action.Path
+			case "listFiles":
+				ev.Operation = strings.TrimSpace("Listing files " + action.Path)
+			case "search":
+				ev.Operation = strings.TrimSpace("Searching " + action.Path)
+			}
+		}
+		if ev.Operation == "Shell command" && item.Command != "" {
+			ev.Operation += " · " + item.Command
+		}
+	case "reasoning":
+		if kind == "item.started" {
+			ev.Operation = "Reasoning"
+		}
+	case "agent_message", "agentMessage":
+		if kind == "item.completed" {
+			ev.Text = workspace.Limit(workspace.Clean(item.Text), 65536)
+		}
+	case "fileChange", "file_change":
+		ev.Operation = "File changes"
+	case "mcpToolCall", "mcp_tool_call", "dynamicToolCall", "webSearch", "web_search":
+		ev.Operation = "Tool call"
+	}
+	ev.Operation = workspace.Limit(workspace.Clean(ev.Operation), 400)
+	ev.Tool = ev.Operation != "" && item.Type != "reasoning"
+	for _, change := range item.Changes {
+		ev.Files = append(ev.Files, change.Path)
+	}
+	return ev
 }
 
 type codexTurn struct {
@@ -263,7 +308,7 @@ func readCodexExec(scanner *bufio.Scanner, emit func(domain.ProviderEvent)) (cod
 		default:
 			continue
 		}
-		emit(domain.ProviderEvent{Kind: event.Type, Session: turn.Session})
+		emit(codexActivity(event.Type, turn.Session, event.Item))
 	}
 	if err := scanner.Err(); err != nil {
 		return turn, fmt.Errorf("Codex JSONL stream: %w", err)

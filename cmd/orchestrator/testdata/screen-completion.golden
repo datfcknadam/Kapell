@@ -1,0 +1,29 @@
+Kapell                                                                                  R20.0.4-rc
+project · economy · auto                                                           Codex connected
+──────────────────────────────────────────────────────────────────────────────────────────────────
+You
+Fix transaction handling.
+
+Kapell
+Changes
+• Fixed rollback
+
+✓ Local checks passed · /checks for details
+✓ Execution completed
+Changes
+  2 changed files · +20 / -4 lines
+Verification
+  ✓ Checks passed · /checks
+  ✓ git diff --check
+  ✓ go test ./...
+Resources
+  Tokens ↑ N/A ↓ N/A
+/diff · /checks · /usage · /new
+Completed
+
+──────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Describe your next task…
+Enter send · Alt+Enter newline · Wheel/PgUp history · / commands
+──────────────────────────────────────────────────────────────────────────────────────────────────
+Codex 5h N/A · Week N/A · Context N/A
+Calls left N/A · Tokens ↑ N/A ↓ N/A

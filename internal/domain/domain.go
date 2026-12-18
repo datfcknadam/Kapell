@@ -188,32 +188,38 @@ type Usage struct {
 }
 
 type Attempt struct {
-	Validation     *bool     `json:"validation_passed,omitempty"`
-	Kind           string    `json:"kind,omitempty"`
-	Authorization  string    `json:"authorization,omitempty"`
-	TerminalEvent  string    `json:"terminal_event,omitempty"`
-	QuotaBefore    *Quota    `json:"quota_before,omitempty"`
-	QuotaAfter     *Quota    `json:"quota_after,omitempty"`
-	ReportedEffort string    `json:"reported_effort,omitempty"`
-	ReportedModel  string    `json:"reported_model,omitempty"`
-	Transport      string    `json:"transport,omitempty"`
-	SessionReused  bool      `json:"session_reused"`
-	ContextBytes   int       `json:"context_bytes,omitempty"`
-	Reservation    int64     `json:"reserved_microusd,omitempty"`
-	Feedback       string    `json:"feedback,omitempty"`
-	Step           int       `json:"step"`
-	Provider       string    `json:"provider"`
-	Model          string    `json:"model"`
-	Effort         string    `json:"effort,omitempty"`
-	Reason         string    `json:"reason"`
-	Session        string    `json:"session,omitempty"`
-	Status         string    `json:"status"`
-	Started        time.Time `json:"started"`
-	DurationMS     int64     `json:"duration_ms"`
-	Usage          Usage     `json:"usage"`
-	Before         string    `json:"before,omitempty"`
-	After          string    `json:"after,omitempty"`
-	Failure        string    `json:"failure,omitempty"`
+	Activity          *ProviderEvent `json:"activity,omitempty"`
+	LastProviderEvent time.Time      `json:"last_provider_event,omitzero"`
+	ToolCalls         int            `json:"tool_calls,omitempty"`
+	ToolActive        bool           `json:"tool_active,omitempty"`
+	Context           *ContextUsage  `json:"context,omitempty"`
+	RuntimeFiles      []string       `json:"runtime_files,omitempty"`
+	Validation        *bool          `json:"validation_passed,omitempty"`
+	Kind              string         `json:"kind,omitempty"`
+	Authorization     string         `json:"authorization,omitempty"`
+	TerminalEvent     string         `json:"terminal_event,omitempty"`
+	QuotaBefore       *Quota         `json:"quota_before,omitempty"`
+	QuotaAfter        *Quota         `json:"quota_after,omitempty"`
+	ReportedEffort    string         `json:"reported_effort,omitempty"`
+	ReportedModel     string         `json:"reported_model,omitempty"`
+	Transport         string         `json:"transport,omitempty"`
+	SessionReused     bool           `json:"session_reused"`
+	ContextBytes      int            `json:"context_bytes,omitempty"`
+	Reservation       int64          `json:"reserved_microusd,omitempty"`
+	Feedback          string         `json:"feedback,omitempty"`
+	Step              int            `json:"step"`
+	Provider          string         `json:"provider"`
+	Model             string         `json:"model"`
+	Effort            string         `json:"effort,omitempty"`
+	Reason            string         `json:"reason"`
+	Session           string         `json:"session,omitempty"`
+	Status            string         `json:"status"`
+	Started           time.Time      `json:"started"`
+	DurationMS        int64          `json:"duration_ms"`
+	Usage             Usage          `json:"usage"`
+	Before            string         `json:"before,omitempty"`
+	After             string         `json:"after,omitempty"`
+	Failure           string         `json:"failure,omitempty"`
 }
 
 type Result struct {
@@ -226,6 +232,8 @@ type Result struct {
 }
 
 type Event struct {
+	Attempt *int      `json:"attempt,omitempty"`
+	Text    string    `json:"text,omitempty"`
 	At      time.Time `json:"at"`
 	Message string    `json:"message"`
 }
@@ -280,15 +288,18 @@ const (
 )
 
 type QuotaWindow struct {
-	UsedPercent *int      `json:"used_percent,omitempty"`
-	ResetsAt    time.Time `json:"resets_at,omitzero"`
+	UsedPercent   *int      `json:"used_percent,omitempty"`
+	WindowMinutes int       `json:"window_minutes,omitempty"`
+	ResetsAt      time.Time `json:"resets_at,omitzero"`
 }
 
 type Quota struct {
-	Windows  map[string]QuotaWindow `json:"windows,omitempty"`
-	Scope    QuotaScope             `json:"scope,omitempty"`
-	State    string                 `json:"state"`
-	ResetsAt time.Time              `json:"resets_at,omitzero"`
+	ObservedAt time.Time              `json:"observed_at,omitzero"`
+	Source     string                 `json:"source,omitempty"`
+	Windows    map[string]QuotaWindow `json:"windows,omitempty"`
+	Scope      QuotaScope             `json:"scope,omitempty"`
+	State      string                 `json:"state"`
+	ResetsAt   time.Time              `json:"resets_at,omitzero"`
 }
 
 type Request struct {
@@ -304,8 +315,23 @@ type Request struct {
 	Write                                     bool
 }
 
+type ContextUsage struct {
+	Used   int64 `json:"used"`
+	Window int64 `json:"window"`
+}
+
 type ProviderEvent struct {
-	Kind, Session string
+	Kind      string
+	Session   string        `json:"-"`
+	TextDelta string        `json:"-"`
+	Text      string        `json:"-"`
+	Operation string        `json:",omitempty"`
+	Files     []string      `json:",omitempty"`
+	Tool      bool          `json:",omitempty"`
+	Model     string        `json:",omitempty"`
+	Effort    string        `json:",omitempty"`
+	Context   *ContextUsage `json:",omitempty"`
+	Usage     *Usage        `json:"-"`
 }
 
 type Response struct {

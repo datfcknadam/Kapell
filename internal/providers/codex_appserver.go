@@ -232,15 +232,19 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 	notify := func(msg codexRPCMessage) {
 		var event struct {
 			ThreadID, TurnID string
-			ToModel          string
+			ToModel, Delta   string
 			Item             codexItem
 			Turn             struct {
 				ID, Status string
 				Error      *struct{ Message string }
 				Items      []codexItem
 			}
-			TokenUsage struct{ Total appTokenCount }
-			Error      struct{ Message string }
+			TokenUsage struct {
+				Total              appTokenCount
+				Last               struct{ TotalTokens *int64 }
+				ModelContextWindow *int64
+			}
+			Error struct{ Message string }
 		}
 		if json.Unmarshal(msg.Params, &event) != nil || event.ThreadID != turn.Session {
 			return
@@ -261,6 +265,22 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 				if totals.OutputTokens != nil {
 					total += *totals.OutputTokens
 				}
+				ev := domain.ProviderEvent{Kind: "usage.updated", Session: turn.Session}
+				if window, used := event.TokenUsage.ModelContextWindow, event.TokenUsage.Last.TotalTokens; window != nil && *window > 0 && used != nil {
+					ev.Context = &domain.ContextUsage{Used: *used, Window: *window}
+				}
+				if r.Session == "" {
+					turn.Usage = codexUsage(totals.InputTokens, totals.OutputTokens, totals.CachedInputTokens, totals.ReasoningOutputTokens)
+					ev.Usage = &turn.Usage
+				} else if haveBaseline {
+					turn.Usage = totals.minus(baseline)
+					ev.Usage = &turn.Usage
+				}
+				if ev.Usage != nil {
+					sample := *ev.Usage
+					ev.Usage = &sample
+				}
+				emit(ev)
 				if total > lastTotal {
 					usageUpdates++
 					lastTotal = total
@@ -272,6 +292,10 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 				if domain.IsAstra(turn.Model) && !domain.IsAstra(r.Model) {
 					turn.failed = true
 				}
+			}
+		case "item/agentMessage/delta":
+			if started && event.TurnID == turnID && event.Delta != "" {
+				emit(domain.ProviderEvent{TextDelta: event.Delta})
 			}
 		case "item/started", "item/completed":
 			if !started || event.TurnID != turnID {
@@ -308,7 +332,7 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 			}
 		}
 		if kind != "" {
-			emit(domain.ProviderEvent{Kind: kind, Session: turn.Session})
+			emit(codexActivity(kind, turn.Session, event.Item))
 		}
 	}
 	if r.Session == "" || r.Session != c.activeSession {
@@ -340,7 +364,6 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 	if domain.NamedModel(r.Model) && domain.IsAstra(turn.Model) && !domain.IsAstra(r.Model) {
 		return finish(errors.New("Codex app-server substituted an Astra model"))
 	}
-	emit(domain.ProviderEvent{Kind: "thread.started", Session: turn.Session})
 	params := map[string]any{"threadId": turn.Session, "input": []map[string]any{{"type": "text", "text": r.Prompt, "text_elements": []any{}}}}
 	if domain.NamedModel(r.Model) {
 		params["model"] = r.Model
@@ -352,6 +375,7 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 			turn.Effort, c.effort = "", ""
 		}
 	}
+	emit(domain.ProviderEvent{Kind: "thread.started", Session: turn.Session, Model: turn.Model, Effort: turn.Effort})
 	if err := c.call("turn/start", params, nil, notify); err != nil {
 		return finish(err)
 	}

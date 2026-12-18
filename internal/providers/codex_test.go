@@ -59,6 +59,7 @@ case " $* " in *'model_reasoning_effort="low"'*' --model gpt-6-luna '*) ;; *) ex
 `
 			}
 			body += `[ "$(cat)" = "prompt with spaces; literal" ] || exit 5
+dd if=/dev/zero bs=16384 count=8 >&2 2>/dev/null
 echo "warning: approval policy is ignored" >&2
 echo "codex_memories_write::phase2: Phase 2 no changes" >&2
 cat <<'JSONL'
@@ -124,6 +125,10 @@ IFS= read -r message
 case "$message" in *'"method":"turn/start"'*'"effort":"low"'*'"model":"gpt-6-luna"'*) ;; *) exit 4;; esac
 echo '{"id":3,"result":{"turn":{"id":"turn-1"}}}'
 echo '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}'
+echo '{"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","commandActions":[{"type":"read","path":"fixture.go"}]}}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"Inspecting "}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"fixture"}}'
+echo '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","phase":"commentary","text":"Inspecting fixture"}}}'
 echo '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","phase":"final_answer","text":"KAPELL_OK"}}}'
 echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"total":{"inputTokens":40,"outputTokens":8,"cachedInputTokens":30,"reasoningOutputTokens":2}}}}'
 echo '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}'
@@ -131,7 +136,7 @@ IFS= read -r message
 case "$message" in *'"method":"turn/start"'*'"effort":"medium"'*'"model":"gpt-6-luna"'*) ;; *) exit 5;; esac
 echo '{"id":4,"result":{"turn":{"id":"turn-2"}}}'
 echo '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-2"}}}'
-echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-2","tokenUsage":{"total":{"inputTokens":85,"outputTokens":13,"cachedInputTokens":65,"reasoningOutputTokens":2}}}}'
+echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-2","tokenUsage":{"last":{"totalTokens":53},"modelContextWindow":100,"total":{"inputTokens":85,"outputTokens":13,"cachedInputTokens":65,"reasoningOutputTokens":2}}}}'
 echo '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-2","status":"completed","items":[{"type":"agentMessage","text":"KAPELL_OK"}]}}}'
 `
 	if err := os.WriteFile(filename, []byte(script), 0700); err != nil {
@@ -146,7 +151,22 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"t
 		t.Fatal(err)
 	}
 	defer rpc.close()
-	emit := func(domain.ProviderEvent) {}
+	var sample domain.ProviderEvent
+	var reading bool
+	var stream strings.Builder
+	var messages []string
+	emit := func(ev domain.ProviderEvent) {
+		stream.WriteString(ev.TextDelta)
+		if ev.Text != "" {
+			messages = append(messages, ev.Text)
+		}
+		if ev.Kind == "item.started" && ev.Tool && ev.Operation == "Reading fixture.go" {
+			reading = true
+		}
+		if ev.Kind == "usage.updated" {
+			sample = ev
+		}
+	}
 	response, err := rpc.runTurn(ctx, req, emit)
 	if err != nil || response.Session != "thread-1" || response.Model != domain.GPT6Luna || response.Text != "KAPELL_OK" || response.Effort != "low" ||
 		response.Usage.Input == nil || *response.Usage.Input != 40 {
@@ -159,6 +179,17 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"t
 		response.Usage.Reasoning == nil || *response.Usage.Reasoning != 0 {
 		t.Fatalf("second response: %+v, %v", response, err)
 	}
+	if !reading {
+		t.Fatal("structured read activity was not delivered")
+	}
+	if stream.String() != "Inspecting fixture" || !slices.Equal(messages, []string{"Inspecting fixture", "KAPELL_OK"}) {
+		t.Fatalf("streamed or completed agent messages were lost: %q, %v", stream.String(), messages)
+	}
+	if sample.Context == nil || sample.Context.Used != 53 || sample.Context.Window != 100 ||
+		sample.Usage == nil || sample.Usage.Input == nil || *sample.Usage.Input != 45 {
+		t.Fatalf("wrong context or live usage: %+v", sample)
+	}
+
 }
 
 func TestCodexSandboxKeepsWorkspaceWriteScoped(t *testing.T) {

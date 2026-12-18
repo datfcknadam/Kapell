@@ -21,7 +21,7 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 	input := classify.ClassificationContext{Objective: objective}
 	used := 0
 	if previous != nil {
-		used, _ = resourceCounts(previous)
+		used, _ = ResourceCounts(previous)
 		if last := currentTurn(previous); last != nil {
 			input.Previous, input.PreviousKind = last.Objective, last.Kind
 			for i := len(previous.Config.Workflow) - 1; i >= last.Start; i-- {

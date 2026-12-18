@@ -59,8 +59,11 @@ func (p *chatGPTPlan) Run(ctx context.Context, r domain.Request, _ func(domain.P
 	if p.client == nil {
 		return domain.Response{}, siwc.ErrSignIn
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+	}
 	response, err := p.client.RespondWithSchema(ctx, r.Model, r.Prompt, r.Effort, r.OutputSchema, r.MaxOutputTokens)
 	if err == nil && domain.IsAstra(response.Model) && !domain.IsAstra(r.Model) {
 		err = errors.New("ChatGPT Plan Responses reported an unexpected Astra model")

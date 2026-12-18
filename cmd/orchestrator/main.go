@@ -42,8 +42,8 @@ func command() *cobra.Command {
 		configDir = "."
 	}
 	var dir, configPath string
-	root := &cobra.Command{Use: "orchestrator", Short: "Run local coding workflows", SilenceUsage: true, SilenceErrors: true}
-	root.PersistentFlags().StringVar(&dir, "state-dir", filepath.Join(configDir, "kapell"), "directory for task state and worktrees")
+	root := &cobra.Command{Use: "kapell", Version: version, Short: "Run local coding workflows", SilenceUsage: true, SilenceErrors: true}
+	root.PersistentFlags().StringVar(&dir, "state-dir", defaultStateDir(configDir), "directory for task state and worktrees")
 	root.PersistentFlags().StringVar(&configPath, "config", "", "YAML policy file (default state-dir/config.yaml)")
 	policy := func() string {
 		if configPath != "" {
@@ -209,7 +209,15 @@ func command() *cobra.Command {
 			return yaml.NewEncoder(cmd.OutOrStdout()).Encode(cfg)
 		}})
 	chatGPT := func() *siwc.Client { return siwc.New(dir) }
-	root.AddCommand(authCommand(chatGPT), doctorCommand(policy), statusCommand(state), tuiCommand(state, policy), chatCommand(state), usageCommand(state), catalogCommand("providers", policy, state, chatGPT), catalogCommand("models", policy, state, chatGPT))
+	tui := tuiCommand(state, policy)
+	root.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) != 0 || !interactiveTerminal() {
+			return cmd.Help()
+		}
+		tui.SetContext(cmd.Context())
+		return tui.RunE(tui, nil)
+	}
+	root.AddCommand(authCommand(chatGPT), doctorCommand(policy), statusCommand(state), tui, chatCommand(state), usageCommand(state), catalogCommand("providers", policy, state, chatGPT), catalogCommand("models", policy, state, chatGPT))
 	return root
 }
 
@@ -228,7 +236,11 @@ func readYAML(path string, value any) error {
 	if !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
 		return errors.New("configuration must be a regular file under 1 MiB")
 	}
-	dec := yaml.NewDecoder(io.LimitReader(file, maxConfigBytes))
+	return decodeYAML(file, value)
+}
+
+func decodeYAML(r io.Reader, value any) error {
+	dec := yaml.NewDecoder(io.LimitReader(r, maxConfigBytes))
 	dec.KnownFields(true)
 	if err := dec.Decode(value); err != nil {
 		return err
@@ -609,4 +621,15 @@ func usageCommand(state stateCommand) *cobra.Command {
 			}
 			return printJSON(cmd.OutOrStdout(), map[string]any{"completed_tasks": completed, "retries": retries, "switches": switches, "total": totals, "providers": byProvider, "models": byModel, "stages": byStage})
 		})}
+}
+
+var candidateState = ""
+
+func defaultStateDir(configDir string) string {
+	if candidateState != "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, candidateState)
+		}
+	}
+	return filepath.Join(configDir, "kapell")
 }

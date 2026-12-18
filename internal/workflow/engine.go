@@ -28,6 +28,8 @@ type Engine struct {
 	Store         *storage.Store
 	Dir           string
 	Log           io.Writer
+	OnUpdate      func(domain.Task)
+	OnText        func(string)
 	promptContext *promptContext
 	catalogs      map[string][]domain.Model
 	registry      func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error)
@@ -94,6 +96,8 @@ func (e Engine) log(t *domain.Task, msg string) {
 	}
 }
 
+var ErrUserCancelled = errors.New("task cancellation requested")
+
 func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, error) {
 	e.promptContext = &promptContext{snippets: workspace.SnippetCache{}}
 	e.catalogs = make(map[string][]domain.Model)
@@ -110,7 +114,18 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 	if err != nil || (t.Terminal() && opt.FollowUp == "") {
 		return t, err
 	}
-	save := func() error { return e.Store.Save(&t, owner) }
+	save := func() error {
+		if err := e.Store.Save(&t, owner); err != nil {
+			return err
+		}
+		if e.OnUpdate != nil {
+			snapshot, err := e.Store.Get(id)
+			if err == nil {
+				e.OnUpdate(snapshot)
+			}
+		}
+		return nil
+	}
 	if opt.FollowUp != "" {
 		if err := e.appendTurn(ctx, &t, opt.FollowUp, opt.Models); err != nil {
 			return t, err
@@ -136,7 +151,11 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 	defer stopExecution()
 	runCtx, cancel := context.WithCancel(execCtx)
 	defer cancel()
-	userCancelled, err := e.Store.Renew(ctx, id, owner)
+	renewCtx := ctx
+	if errors.Is(context.Cause(ctx), ErrUserCancelled) {
+		renewCtx = context.WithoutCancel(ctx)
+	}
+	userCancelled, err := e.Store.Renew(renewCtx, id, owner)
 	if err != nil {
 		return t, err
 	}
@@ -168,6 +187,13 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 	}()
 	defer func() { cancel(); <-done }()
 	finish := func(state, message string) (domain.Task, error) {
+		if state == "cancelled" && t.Worktree != "" {
+			probe, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			if snap, err := workspace.Changes(probe, t.Worktree, t.Revision, false); err == nil {
+				t.Handoff.ChangedFiles = snap.Files
+			}
+			stop()
+		}
 		t.State, t.Message = state, message
 		if message != "" {
 			t.Events = append(t.Events, domain.Event{At: time.Now(), Message: message})
@@ -178,11 +204,11 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		}
 		return t, err
 	}
+	if requested.Load() || errors.Is(context.Cause(runCtx), ErrUserCancelled) {
+		return finish("cancelled", "task cancelled")
+	}
 	if errors.Is(context.Cause(runCtx), errTaskTimeBudget) {
 		return finish("waiting_for_budget", errTaskTimeBudget.Error())
-	}
-	if requested.Load() {
-		return finish("cancelled", "task cancelled")
 	}
 	if opt.AcceptInterrupted && opt.RetryInterrupted {
 		return t, errors.New("choose only one interruption action")
@@ -245,7 +271,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 			if errors.Is(context.Cause(runCtx), errTaskTimeBudget) {
 				return finish("waiting_for_budget", errTaskTimeBudget.Error())
 			}
-			if requested.Load() {
+			if requested.Load() || errors.Is(context.Cause(runCtx), ErrUserCancelled) {
 				return finish("cancelled", "task cancelled")
 			}
 			return t, err
@@ -315,7 +341,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 			return finish("waiting_for_budget", errTaskTimeBudget.Error())
 		}
 		if runCtx.Err() != nil {
-			if requested.Load() {
+			if requested.Load() || errors.Is(context.Cause(runCtx), ErrUserCancelled) {
 				return finish("cancelled", "task cancelled")
 			}
 			return t, runCtx.Err()
@@ -348,7 +374,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		if errors.Is(context.Cause(runCtx), errTaskTimeBudget) && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
 			return finish("waiting_for_budget", errTaskTimeBudget.Error())
 		}
-		if requested.Load() {
+		if requested.Load() || errors.Is(context.Cause(runCtx), ErrUserCancelled) {
 			return finish("cancelled", "task cancelled")
 		}
 		if err != nil {
@@ -364,6 +390,9 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 	}
 	if slices.ContainsFunc(t.Config.Workflow[turnStart(&t):], domain.Step.Writes) {
 		snap, err := workspace.Changes(runCtx, t.Worktree, t.Revision, false)
+		if errors.Is(context.Cause(runCtx), ErrUserCancelled) {
+			return finish("cancelled", "task cancelled")
+		}
 		if err != nil {
 			return t, err
 		}
@@ -375,6 +404,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 				break
 			}
 		}
+		t.Handoff.ChangedFiles = snap.Files
 	}
 	return finish("completed", "workflow completed")
 }
@@ -525,7 +555,7 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 			return "", err
 		}
 		batchCtx, cancel := context.WithCancel(ctx)
-		updates := make(chan stageUpdate)
+		updates := make(chan stageUpdate, 32)
 		var wg sync.WaitGroup
 		for _, job := range jobs {
 			wg.Go(func() {
@@ -543,17 +573,73 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 		go func() { wg.Wait(); close(updates) }()
 		var saveErr error
 		state := ""
+		partial := make(map[int]string)
 		for update := range updates {
 			if saveErr != nil {
 				continue
 			}
 			a := &t.Attempts[update.Job.Attempt]
 			if update.Event != nil {
+				if update.Event.TextDelta != "" {
+					partial[update.Job.Attempt] = workspace.Limit(partial[update.Job.Attempt]+update.Event.TextDelta, 65536)
+					if e.OnText != nil && len(jobs) == 1 {
+						e.OnText(update.Event.TextDelta)
+					}
+					continue
+				}
+				ev := update.Event
+				a.LastProviderEvent = time.Now()
+				if ev.Kind != "usage.updated" {
+					a.Activity = ev
+				}
+				if ev.Model != "" {
+					a.ReportedModel = ev.Model
+				}
+				if ev.Effort != "" {
+					a.ReportedEffort = ev.Effort
+				}
+				if ev.Context != nil {
+					a.Context = ev.Context
+				}
+				if ev.Usage != nil {
+					a.Usage = *ev.Usage
+				}
+				if ev.Tool && ev.Kind == "item.started" {
+					a.ToolCalls++
+					a.ToolActive = true
+				}
+				if ev.Tool && ev.Kind == "item.completed" {
+					a.ToolActive = false
+				}
+				for _, path := range ev.Files {
+					if !slices.Contains(a.RuntimeFiles, path) {
+						a.RuntimeFiles = append(a.RuntimeFiles, path)
+					}
+				}
 				if update.Event.Session != "" {
 					a.Session = update.Event.Session
 				}
-				e.log(t, fmt.Sprintf("%s %s", a.Provider, update.Event.Kind))
+				label := ev.Kind
+				if ev.Operation != "" {
+					label += " · " + ev.Operation
+				}
+				if ev.Tool && ev.Kind == "item.completed" && len(ev.Files) > 0 {
+					label += " · " + workspace.Limit(workspace.Clean(strings.Join(ev.Files, ", ")), 1200)
+				}
+				e.log(t, fmt.Sprintf("%s %s", a.Provider, label))
+				entry := &t.Events[len(t.Events)-1]
+				attempt := update.Job.Attempt
+				entry.Attempt = &attempt
+				if ev.Text != "" {
+					entry.Text = workspace.Limit(workspace.Clean(ev.Text), 65536)
+					delete(partial, attempt)
+				}
 			} else {
+				if text := partial[update.Job.Attempt]; strings.TrimSpace(text) != "" {
+					attempt := update.Job.Attempt
+					t.Events = append(t.Events, domain.Event{At: time.Now(), Message: a.Provider + " partial response", Attempt: &attempt, Text: workspace.Clean(text)})
+					delete(partial, attempt)
+				}
 				next, err := e.record(ctx, t, update)
 				if a.Status == "unavailable" {
 					unavailable[a.Provider] = true
@@ -604,9 +690,12 @@ func failedRole(t *domain.Task, before int, role string) bool {
 	return false
 }
 
-func timeout(step domain.Step) time.Duration {
+func timeout(step domain.Step, budget domain.ResourceBudget) time.Duration {
 	if step.Timeout > 0 {
 		return time.Duration(step.Timeout) * time.Second
+	}
+	if budget.MaxSeconds > 0 {
+		return time.Duration(budget.MaxSeconds) * time.Second
 	}
 	return 10 * time.Minute
 }
@@ -614,7 +703,7 @@ func timeout(step domain.Step) time.Duration {
 func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domain.Result) {
 	started := time.Now()
 	defer func() { result.DurationMS = time.Since(started).Milliseconds() }()
-	ctx, cancel := context.WithTimeout(ctx, timeout(step))
+	ctx, cancel := context.WithTimeout(ctx, timeout(step, t.Config.Resources))
 	defer cancel()
 	r := domain.Result{Passed: len(t.Config.Checks) > 0}
 	before, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
@@ -970,7 +1059,7 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	a := domain.Attempt{Kind: kind, QuotaBefore: &q, Step: i, Transport: transport, SessionReused: session != "", Reservation: chosen.Reservation, Provider: chosen.Name, Model: chosen.Model.ID, Effort: effort, Reason: reason, Started: time.Now(), Status: "running", Before: before, ContextBytes: len(prompt)}
 	e.log(t, reason)
 	t.Attempts = append(t.Attempts, a)
-	return stageJob{Attempt: len(t.Attempts) - 1, Provider: registry[chosen.Name], Timeout: timeout(step), Request: domain.Request{
+	return stageJob{Attempt: len(t.Attempts) - 1, Provider: registry[chosen.Name], Timeout: timeout(step, t.Config.Resources), Request: domain.Request{
 		TaskID: t.ID, Step: i, Role: step.Role, Prompt: prompt, Directory: t.Worktree, Session: session, Model: chosen.Model.ID, ExplicitModel: step.Model != "", Effort: effort, Write: step.Writes(), PaidAuthorized: chosen.Caps.Paid && t.Config.AllowPaid, PaidReservation: chosen.Reservation,
 	}}, "", nil
 }

@@ -270,3 +270,13 @@ func TestExpiredBudgetAndParallelReservations(t *testing.T) {
 		t.Fatalf("parallel reservations exceeded the call budget: %s %d %v", task.State, calls, err)
 	}
 }
+
+func TestStageTimeoutUsesTaskResources(t *testing.T) {
+	budget := domain.ResourceBudget{MaxSeconds: 3600}
+	if got := timeout(domain.Step{Role: "implementer"}, budget); got != time.Hour {
+		t.Fatalf("configured one-hour task was capped at %s", got)
+	}
+	if got := timeout(domain.Step{Timeout: 120}, budget); got != 2*time.Minute {
+		t.Fatalf("explicit stage timeout was ignored: %s", got)
+	}
+}

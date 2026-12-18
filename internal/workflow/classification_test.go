@@ -81,7 +81,7 @@ func TestTaskIntelligenceIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := currentTurn(&task).Classification
-	turns, _ := resourceCounts(&task)
+	turns, _ := ResourceCounts(&task)
 	if !record.Requested || record.Usage.Input == nil || *record.Usage.Input != 200 || turns != 3 {
 		t.Fatalf("unexpected accounting: %+v turns=%d", record, turns)
 	}

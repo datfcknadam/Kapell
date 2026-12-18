@@ -1,264 +1,908 @@
 package main
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"fmt"
-	"io"
-	"strconv"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"kapell/internal/domain"
+	"kapell/internal/siwc"
+	"kapell/internal/storage"
 	"kapell/internal/workflow"
 	"kapell/internal/workspace"
 )
 
+var version = "R20.0.4-rc"
+
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
-	c := &cobra.Command{Use: "tui [task-id]", Short: "Open the interactive workflow monitor", Args: cobra.MaximumNArgs(1),
+	var quietAfter time.Duration
+	var quotaWarning, quotaLow int
+	c := &cobra.Command{Use: "tui [task-id]", Short: "Open the Kapell conversation", Args: cobra.MaximumNArgs(1),
 		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {
-			session, stop := context.WithCancel(cmd.Context())
-			defer stop()
-			var selected, active, notice string
-			var models workflow.ModelOverride
-			var running chan error
-			defer func() {
-				if running != nil {
-					_ = e.Store.Cancel(active)
-					stop()
-					<-running
-				}
-			}()
-			if len(args) > 0 {
-				selected = args[0]
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+			project, err := filepath.Abs(repo)
+			if err != nil {
+				return err
 			}
-			commands := make(chan string)
-			go func() {
-				defer close(commands)
-				s := bufio.NewScanner(cmd.InOrStdin())
-				for s.Scan() {
-					select {
-					case commands <- strings.TrimSpace(s.Text()):
-					case <-session.Done():
-						return
-					}
+			if root, gitErr := workspace.Git(ctx, project, "rev-parse", "--show-toplevel"); gitErr == nil {
+				project = strings.TrimSpace(root)
+			}
+			m := newConversation(ctx, e, project)
+			m.policy = policy()
+			if quietAfter <= 0 || quotaLow < 0 || quotaWarning < quotaLow || quotaWarning > 100 {
+				return fmt.Errorf("invalid activity or quota thresholds")
+			}
+			m.quietAfter, m.quotaWarning, m.quotaLow = quietAfter, quotaWarning, quotaLow
+			m.explicit = cmd.Root().PersistentFlags().Changed("config")
+			if len(args) > 0 {
+				m.task, err = e.Store.Get(args[0])
+				if err != nil {
+					return err
 				}
-			}()
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			out := cmd.OutOrStdout()
-			dirty, last := true, ""
-			view := "events"
-			for {
+				m.project = taskProject(m.task)
+			}
+			if len(args) == 0 {
 				tasks, err := e.Store.List()
 				if err != nil {
 					return err
 				}
-				index := 0
-				for i, t := range tasks {
-					if t.ID == selected {
-						index = i
+				for _, task := range tasks {
+					if taskProject(task) == project {
+						m.task = task
 						break
 					}
 				}
-				if len(tasks) > 0 {
-					selected = tasks[index].ID
-				}
-				frame := buildFrame(tasks, index, view) + termText(notice, 240) + "\n> "
-				if dirty || frame != last {
-					fmt.Fprint(out, "\x1b[2J\x1b[H", frame)
-					last, dirty = frame, false
-				}
-				select {
-				case <-session.Done():
-					return nil
-				case <-ticker.C:
-				case err := <-running:
-					running, active = nil, ""
-					notice = ""
-					if err != nil {
-						notice = err.Error()
-					}
-				case key, ok := <-commands:
-					if !ok || key == "q" || key == "quit" {
-						return nil
-					}
-					switch key {
-					case "events", "tests", "usage", "result":
-						view = key
-					case "/cancel":
-						id := active
-						if id == "" && len(tasks) > 0 && !tasks[index].Terminal() {
-							id = selected
-						}
-						if id != "" {
-							if err := e.Store.Cancel(id); err != nil {
-								notice = err.Error()
-							}
-						}
-					default:
-						number, err := strconv.Atoi(key)
-						if err == nil && number > 0 && number <= len(tasks) {
-							selected = tasks[number-1].ID
-							continue
-						}
-						name, arg, _ := strings.Cut(key, " ")
-						arg = strings.TrimSpace(arg)
-						switch name {
-						case "/model":
-							provider, model, _ := strings.Cut(arg, " ")
-							model = strings.TrimSpace(model)
-							if model == "auto" {
-								model = ""
-							}
-							switch provider {
-							case "chatgpt":
-								models.ChatGPT = model
-							case "codex":
-								models.Codex = model
-							default:
-								notice = "Use /model chatgpt|codex <slug|auto>"
-								continue
-							}
-							notice = "Model override updated"
-							continue
-						}
-						if key == "" {
-							continue
-						}
-						if running != nil {
-							notice = "A task is running. Use /cancel to stop it."
-							continue
-						}
-						opts := workflow.Options{Models: models}
-						if name == "/resume" && selected == "" {
-							continue
-						}
-						if name == "/new" || selected == "" || name != "/resume" && !tasks[index].Automatic {
-							prompt := key
-							if name == "/new" || name == "/send" {
-								prompt = arg
-							}
-							cfg, err := readAutoConfig(policy(), cmd.Flags().Changed("config"))
-							if err != nil {
-								notice = err.Error()
-								continue
-							}
-							t, err := e.NewAuto(session, repo, prompt, cfg, models)
-							if err != nil {
-								notice = err.Error()
-								continue
-							}
-							selected = t.ID
-						} else if name != "/resume" {
-							opts.FollowUp = key
-							if name == "/send" {
-								opts.FollowUp = arg
-							}
-							if opts.FollowUp == "" {
-								continue
-							}
-						}
-						active = selected
-						running = make(chan error, 1)
-						notice, view = "Running", "result"
-						taskEngine := e
-						taskEngine.Log = nil
-						go func(id string, opts workflow.Options, done chan<- error) {
-							_, err := taskEngine.Run(session, id, opts)
-							done <- err
-						}(active, opts, running)
-					}
-					dirty = true
-				}
 			}
+			m.sessionAttempt, m.sessionStep = len(m.task.Attempts), len(m.task.Config.Workflow)
+			for _, a := range m.task.Attempts {
+				m.observeQuota(a.Provider, a.QuotaBefore)
+				m.observeQuota(a.Provider, a.QuotaAfter)
+			}
+			m.loadDraft()
+			if cfg, err := readAutoConfig(m.policy, m.explicit); err == nil {
+				m.profile = profileLabel(cfg)
+			}
+			m.showRecovery()
+			p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(cmd.InOrStdin()), tea.WithOutput(cmd.OutOrStdout()), tea.WithAltScreen(), tea.WithMouseCellMotion())
+			_, err = p.Run()
+			cancel()
+			m.work.Wait()
+			if m.paletteOpen {
+				m.editor.SetValue(m.paletteDraft)
+			}
+			if draftErr := m.saveDraft(); err == nil {
+				err = draftErr
+			}
+			return err
 		})}
-	c.Flags().StringVar(&repo, "repo", ".", "target Git repository for new tasks")
+	c.Flags().StringVar(&repo, "repo", ".", "target Git repository")
+	c.Flags().DurationVar(&quietAfter, "quiet-after", 30*time.Second, "show inactivity after this interval")
+	c.Flags().IntVar(&quotaWarning, "quota-warning", 50, "warn below this remaining percentage")
+	c.Flags().IntVar(&quotaLow, "quota-low", 20, "show low below this remaining percentage")
 	return c
 }
 
-func buildFrame(tasks []domain.Task, index int, view string) string {
-	var out strings.Builder
-	line := func(format string, values ...any) { fmt.Fprintf(&out, format+"\n", values...) }
-	line("Kapell")
-	for i, t := range tasks {
-		if i >= 12 && i != index {
-			continue
-		}
-		marker := " "
-		if i == index {
-			marker = ">"
-		}
-		line("%s %2d  %-18s  %s", marker, i+1, t.State, termText(workspace.Clean(t.Handoff.Objective), 85))
-	}
-	line("")
-	if len(tasks) > 0 {
-		t := tasks[index]
-		line("%s  %d/%d steps", t.ID, len(t.Results), len(t.Config.Workflow))
-		line("%s", termText(t.Message, 160))
-		if t.State == "testing" {
-			line("tester  local")
-		} else if len(t.Attempts) > 0 {
-			a := t.Attempts[len(t.Attempts)-1]
-			line("%s  %s/%s  %s", t.Config.Workflow[a.Step].Role, a.Provider, termText(a.Model, 60), a.Status)
-			line("%s", termText(a.Reason, 160))
-		}
-		line("")
-		switch view {
-		case "result":
-			for i := len(t.Config.Workflow) - 1; i >= 0; i-- {
-				r, ok := t.Results[i]
-				if ok && !r.Skipped && t.Config.Workflow[i].Role != "tester" {
-					writeLines(&out, r.Text, 16)
-					break
-				}
-			}
-		case "tests":
-			for i, s := range t.Config.Workflow {
-				if r, ok := t.Results[i]; ok && s.Role == "tester" && !r.Skipped {
-					line("Step %d  passed=%t", i+1, r.Passed)
-					writeLines(&out, r.Text, 5)
-				}
-			}
-		case "usage":
-			for _, a := range t.Attempts[max(0, len(t.Attempts)-10):] {
-				line("%s  %s  in %s  out %s  cache %s  reasoning %s  %dms", a.Provider, termText(a.Model, 60), observed(a.Usage.Input), observed(a.Usage.Output), observed(a.Usage.Cached), observed(a.Usage.Reasoning), a.DurationMS)
-			}
-			if t.Config.AllowPaid {
-				line("Task API budget %d µUSD", t.Config.Budget)
-			}
-		default:
-			for _, ev := range t.Events[max(0, len(t.Events)-10):] {
-				line("%s  %s", ev.At.Format("15:04:05"), termText(ev.Message, 160))
-			}
-		}
-	}
-	line("\nTask number · result · events · tests · usage · /new <prompt> · /send <prompt> · /resume · /cancel · /model <provider> <slug|auto> · q")
-	return out.String()
+func interactiveTerminal() bool {
+	return isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd())
 }
 
-func observed(value *int64) string {
-	if value == nil {
-		return "unknown"
-	}
-	return strconv.FormatInt(*value, 10)
+type runUpdate struct {
+	text      string
+	task      domain.Task
+	err       error
+	done      bool
+	saved     bool
+	clearText bool
+	at        time.Time
 }
 
-func termText(s string, size int) string {
-	return workspace.Limit(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
+// runMailbox retains the latest durable snapshot while coalescing repaints.
+type runMailbox struct {
+	mu    sync.Mutex
+	ready chan struct{}
+	next  runUpdate
+}
+
+func (b *runMailbox) publish(update runUpdate) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.next.saved = b.next.saved || update.saved
+	if update.task.ID != "" {
+		b.next.task = update.task
+		b.next.clearText = b.next.clearText || update.clearText
+		if update.clearText {
+			b.next.text = ""
+		}
+	}
+	if update.text != "" {
+		b.next.text, b.next.at = update.text, update.at
+	}
+	b.next.done, b.next.err = update.done, update.err
+	select {
+	case b.ready <- struct{}{}:
+	default:
+	}
+}
+
+type heartbeat time.Time
+
+func nextHeartbeat() tea.Cmd {
+	return tea.Tick(time.Second, func(at time.Time) tea.Msg { return heartbeat(at) })
+}
+
+type diffResult struct{ taskID, text string }
+type sessionsResult struct {
+	tasks []domain.Task
+	err   error
+}
+
+type editorResult struct {
+	value string
+	err   error
+}
+
+type conversation struct {
+	submitted                            string
+	stream                               string
+	draftRevision, draftPersisted        uint64
+	draftValue                           string
+	draftWriting                         bool
+	ctx                                  context.Context
+	engine                               workflow.Engine
+	project, policy, connection, profile string
+	theme                                conversationTheme
+	settings                             *settingsForm
+	conversationOffset                   int
+	conversationFollowing                bool
+	recoveryChoice, recoveryConfirm      int
+	verifying                            bool
+	changeSummary                        string
+	explicit                             bool
+	task                                 domain.Task
+	editor                               textarea.Model
+	history                              viewport.Model
+	width, height                        int
+	notice, panel, details               string
+	paletteDraft                         string
+	paletteOpen                          bool
+	sessions                             []domain.Task
+	cursor, choice, historyIndex         int
+	historySearch                        bool
+	historyQuery                         string
+	pasted                               bool
+	menuClosed                           bool
+	updates                              *runMailbox
+	started, now, lastText               time.Time
+	cancelling                           bool
+	quietAfter                           time.Duration
+	contentDirty                         bool
+	quotas                               map[string]domain.Quota
+	quotaWarning, quotaLow               int
+	resourcePending, resourceFailed      bool
+	resourceChecked                      time.Time
+	usageHistory                         []storage.ModelStats
+	sessionStep, sessionAttempt          int
+	cancel                               context.CancelCauseFunc
+	work                                 sync.WaitGroup
+}
+
+var palette = []struct{ name, explanation string }{
+	{"/help", "Keyboard shortcuts and commands"},
+	{"/config", "Edit configuration for new conversations"},
+	{"/limits", "Edit resource limits for this conversation"},
+	{"/new", "Start a new conversation"},
+	{"/sessions", "Open a saved conversation"},
+	{"/tasks", "Open the task list"},
+	{"/resume", "Retry or continue saved work"},
+	{"/cancel", "Stop active work"},
+	{"/status", "Show connection and task status"},
+	{"/route", "Explain the selected route"},
+	{"/usage", "Show observed usage"},
+	{"/diff", "View changes in the task worktree"},
+	{"/checks", "Read verification results"},
+	{"/activity", "Inspect recorded operations"},
+	{"/request", "Expand full requests"},
+	{"/editor", "Edit the draft in VISUAL or EDITOR"},
+	{"/clear", "Clear the draft"},
+	{"/exit", "Exit Kapell"},
+}
+
+func newConversation(ctx context.Context, e workflow.Engine, project string) *conversation {
+	a := textarea.New()
+	a.Prompt = "❯ "
+	a.Placeholder = "Describe your next task…"
+	a.ShowLineNumbers = false
+	a.MaxHeight = 0
+	a.CharLimit = 0
+	a.MaxWidth = 0
+	theme := tuiTheme()
+	theme.styleEditor(&a)
+	a.Focus()
+	return &conversation{ctx: ctx, engine: e, project: project, editor: a, history: viewport.New(78, 15),
+		theme: theme, conversationFollowing: true, recoveryConfirm: -1, width: 80, height: 24, connection: "Checking ChatGPT", profile: "Auto", historyIndex: -1, quietAfter: 30 * time.Second, contentDirty: true, quotaWarning: 50, quotaLow: 20}
+}
+
+type connectionChecked string
+type draftWritten struct {
+	revision uint64
+	err      error
+}
+
+func (m *conversation) checkConnection() tea.Cmd {
+	dir, ctx := m.engine.Dir, m.ctx
+	return func() tea.Msg {
+		statuses, err := siwc.New(dir).Status(ctx)
+		if err != nil {
+			return connectionChecked("ChatGPT plan: unavailable")
+		}
+		for _, s := range statuses {
+			if s.Active && s.State == "signed_in" {
+				return connectionChecked("ChatGPT plan: signed in")
+			}
+		}
+		return connectionChecked("ChatGPT plan: signed out")
+	}
+}
+
+func (m *conversation) Init() tea.Cmd {
+	return tea.Batch(m.checkConnection(), nextHeartbeat(), m.refreshResources(), m.loadChangeSummary())
+}
+
+func (m *conversation) matches() []int {
+	value := m.editor.Value()
+	if (m.pasted && !m.paletteOpen) || m.menuClosed || !strings.HasPrefix(value, "/") || strings.ContainsAny(value, " \t\n") {
+		return nil
+	}
+	var result []int
+	for i, c := range palette {
+		if strings.HasPrefix(c.name, strings.ToLower(value)) {
+			result = append(result, i)
+		}
+	}
+	return result
+}
+
+func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := message.(type) {
+	case heartbeat:
+		m.now = time.Time(msg)
+		if m.draftRevision != m.draftPersisted {
+			cmd = m.writeDraft()
+		}
+		return m, tea.Batch(nextHeartbeat(), m.periodicResources(), cmd)
+	case resourceUpdate:
+		m.resourcePending = false
+		m.resourceChecked = time.Now()
+		m.resourceFailed = true
+		if m.quotas == nil {
+			m.quotas = make(map[string]domain.Quota)
+		}
+		for name, q := range msg.quotas {
+			if _, ok := m.quotas[name]; !ok {
+				m.quotas[name] = q
+			}
+			if len(q.Windows) > 0 {
+				m.resourceFailed = false
+				m.observeQuota(name, &q)
+			}
+		}
+		if msg.history != nil {
+			m.usageHistory = msg.history
+		}
+		if m.panel == "/usage" {
+			m.contentDirty = true
+		}
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.contentDirty = true
+	case draftWritten:
+		m.draftWriting = false
+		if msg.err != nil {
+			m.notice = friendly(msg.err.Error())
+		}
+		if msg.err == nil {
+			m.draftPersisted = msg.revision
+		}
+	case connectionChecked:
+		m.connection = string(msg)
+	case sessionsResult:
+		if m.panel == "/sessions" || m.panel == "/tasks" {
+			m.contentDirty = true
+			m.sessions, m.cursor = msg.tasks, 0
+			if msg.err != nil {
+				m.notice = friendly(msg.err.Error())
+			}
+		}
+	case diffResult:
+		if m.panel == "/diff" && msg.taskID == m.task.ID {
+			m.contentDirty = true
+			m.details = msg.text
+		}
+	case changeSummaryResult:
+		if msg.taskID == m.task.ID && msg.turns == len(m.task.Turns) && m.updates == nil {
+			m.changeSummary = msg.text
+			m.contentDirty = true
+		}
+	case recoveryVerification:
+		m.verifying = false
+		m.contentDirty = true
+		m.details = msg.text
+		m.openPanel("/verification")
+	case editorResult:
+		if msg.err != nil {
+			m.notice = friendly(msg.err.Error())
+		} else {
+			m.editor.SetValue(safeText(msg.value))
+			m.pasted = true
+		}
+	case runUpdate:
+		m.contentDirty = true
+		if msg.task.ID != "" {
+			if m.task.ID != msg.task.ID {
+				m.sessionStep, m.sessionAttempt = 0, 0
+			}
+			m.task = msg.task
+			for _, a := range m.task.Attempts {
+				m.observeQuota(a.Provider, a.QuotaBefore)
+				m.observeQuota(a.Provider, a.QuotaAfter)
+			}
+		}
+		if msg.clearText {
+			m.stream = ""
+		}
+		if msg.text != "" {
+			m.stream, m.lastText = msg.text, msg.at
+		}
+		if msg.saved && m.submitted != "" {
+			m.notice = ""
+			if m.paletteOpen && m.paletteDraft == m.submitted {
+				m.paletteDraft = ""
+				m.pasted = false
+			} else if m.editor.Value() == m.submitted {
+				m.editor.Reset()
+				m.pasted = false
+			}
+			m.submitted = ""
+		}
+		if msg.done {
+			m.submitted = ""
+			m.updates = nil
+			m.stream = ""
+			m.cancel(nil)
+			m.cancel = nil
+			m.cancelling = false
+			m.notice = friendly(m.task.Message)
+			if msg.err != nil {
+				m.notice = friendly(msg.err.Error())
+				if errors.Is(msg.err, context.Canceled) && !m.task.Terminal() {
+					m.notice = "Cancelled"
+				}
+			}
+			if m.settings == nil {
+				m.showRecovery()
+			}
+			return m.finish(tea.Batch(m.checkConnection(), m.refreshResources(), m.loadChangeSummary()))
+		}
+		cmd = waitRun(m.ctx, m.updates)
+	case tea.MouseMsg:
+		if m.settings == nil && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) && msg.Action == tea.MouseActionPress {
+			m.history, _ = m.history.Update(msg)
+			if m.panel == "" {
+				m.conversationFollowing = m.history.AtBottom()
+			}
+		}
+		return m, nil
+	case tea.KeyMsg:
+		key := msg.String()
+		if m.settings != nil && key != "ctrl+c" {
+			return m.finish(m.settingsKey(msg))
+		}
+		if key == "ctrl+c" {
+			if m.cancel == nil {
+				return m, tea.Quit
+			}
+			m.stopRun()
+			break
+		}
+		if key == "ctrl+p" && !m.paletteOpen {
+			m.paletteDraft = m.editor.Value()
+			m.paletteOpen = true
+			m.editor.SetValue("/")
+			m.choice = 0
+			m.menuClosed = false
+			break
+		}
+		if key == "esc" {
+			if !m.paletteOpen && m.panel == "/recovery" && m.recoveryConfirm >= 0 {
+				m.recoveryConfirm = -1
+				m.contentDirty = true
+				return m.finish(nil)
+			}
+			if m.updates != nil && !m.paletteOpen && m.panel == "" {
+				m.stopRun()
+				break
+			}
+			m.contentDirty = true
+			if m.paletteOpen {
+				m.editor.SetValue(m.paletteDraft)
+				m.paletteOpen = false
+				m.menuClosed = true
+				return m.finish(nil)
+			}
+			m.closePanel()
+			m.sessions = nil
+			m.historySearch = false
+			m.menuClosed = true
+			break
+		}
+		if key == "pgup" || key == "pgdown" || key == "ctrl+up" || key == "ctrl+down" || key == "ctrl+home" || key == "ctrl+end" {
+			switch key {
+			case "ctrl+up":
+				m.history.ScrollUp(1)
+			case "ctrl+down":
+				m.history.ScrollDown(1)
+			case "ctrl+home":
+				m.history.GotoTop()
+			case "ctrl+end":
+				m.history.GotoBottom()
+			default:
+				m.history, _ = m.history.Update(msg)
+			}
+			if m.panel == "" {
+				m.conversationFollowing = m.history.AtBottom()
+			}
+			return m, nil
+		}
+		if m.panel == "/recovery" && !m.paletteOpen && !msg.Paste && len(m.matches()) == 0 {
+			switch key {
+			case "up", "down", "enter":
+				return m.finish(m.recoveryKey(key))
+			}
+		}
+		if m.sessions != nil && !msg.Paste && !m.paletteOpen {
+			switch key {
+			case "up":
+				m.contentDirty = true
+				m.cursor = max(0, m.cursor-1)
+			case "down":
+				m.contentDirty = true
+				m.cursor = max(0, min(len(m.sessions)-1, m.cursor+1))
+			case "enter":
+				if len(m.sessions) > 0 && m.updates == nil {
+					m.task = m.sessions[m.cursor]
+					m.changeSummary = ""
+					m.conversationFollowing = true
+					m.closePanel()
+					m.showRecovery()
+					cmd = m.loadChangeSummary()
+					m.sessionAttempt, m.sessionStep = len(m.task.Attempts), len(m.task.Config.Workflow)
+					m.notice = ""
+					m.historyIndex = -1
+				}
+				m.sessions = nil
+			default:
+				m.sessions = nil
+				m.closePanel()
+			}
+			break
+		}
+		if key == "ctrl+r" {
+			if m.updates == nil {
+				if !m.historySearch {
+					m.historyQuery = m.editor.Value()
+					m.historyIndex = len(m.task.Turns)
+					m.historySearch = true
+				}
+				for i := m.historyIndex - 1; i >= 0; i-- {
+					if strings.Contains(strings.ToLower(m.task.Turns[i].Objective), strings.ToLower(m.historyQuery)) {
+						m.historyIndex = i
+						m.editor.SetValue(m.task.Turns[i].Objective)
+						m.pasted = true
+						break
+					}
+				}
+			}
+			break
+		}
+		matches := m.matches()
+		if !msg.Paste && len(matches) > 0 {
+			m.choice = min(m.choice, len(matches)-1)
+			switch key {
+			case "up":
+				m.choice = max(0, m.choice-1)
+				return m.finish(nil)
+			case "down":
+				m.choice = min(len(matches)-1, m.choice+1)
+				return m.finish(nil)
+			case "tab":
+				m.editor.SetValue(palette[matches[m.choice]].name)
+				m.choice = 0
+				return m.finish(nil)
+			case "enter":
+				command := palette[matches[m.choice]].name
+				m.editor.Reset()
+				if m.paletteOpen {
+					m.editor.SetValue(m.paletteDraft)
+					m.paletteOpen = false
+				}
+				return m.finish(m.command(command))
+			}
+		}
+		if !msg.Paste && key == "enter" {
+			if m.paletteOpen {
+				m.notice = "Choose a registered command or press Esc to restore the draft."
+				return m.finish(nil)
+			}
+			value := m.editor.Value()
+			if strings.TrimSpace(value) != "" {
+				if (m.paletteOpen || !m.pasted) && strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \t\n") {
+					m.notice = "Unknown command. Edit it or press Esc to close the palette."
+				} else {
+					cmd = m.start(value, false)
+				}
+			}
+			break
+		}
+		if key == "ctrl+l" {
+			return m.finish(tea.ClearScreen)
+		}
+		m.historySearch = false
+		if m.updates == nil && m.notice != "" {
+			m.notice = ""
+			m.contentDirty = true
+		}
+		m.menuClosed = false
+		m.choice = 0
+		if msg.Paste {
+			if m.editor.LineCount()+strings.Count(string(msg.Runes), "\n") > 10000 {
+				m.notice = "Paste exceeds the editor limit of 10,000 lines. Existing draft preserved."
+				break
+			}
+			m.pasted = true
+			msg.Runes = []rune(safeText(string(msg.Runes)))
+		}
+		if key == "alt+enter" || key == "ctrl+j" {
+			m.editor.InsertString("\n")
+		} else {
+			m.editor, cmd = m.editor.Update(msg)
+		}
+		if msg.Paste || key == "alt+enter" || key == "ctrl+j" {
+			_ = m.editor.View()
+			m.editor, _ = m.editor.Update(nil)
+		}
+	}
+	return m.finish(cmd)
+}
+
+func (m *conversation) finish(cmd tea.Cmd) (tea.Model, tea.Cmd) {
+	m.layout()
+	value := m.editor.Value()
+	if m.paletteOpen {
+		value = m.paletteDraft
+	}
+	if value == "" && !m.paletteOpen {
+		m.pasted = false
+	}
+	if value != m.draftValue {
+		m.draftValue = value
+		m.draftRevision++
+	}
+	return m, cmd
+}
+
+func waitRun(ctx context.Context, b *runMailbox) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-b.ready:
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			select {
+			case <-b.ready:
+			default:
+			}
+			update := b.next
+			b.next = runUpdate{}
+			return update
+		}
+	}
+}
+
+func (m *conversation) start(prompt string, resume bool) tea.Cmd {
+	if resume && m.updates == nil && m.hasInterruptedWrite() {
+		m.openPanel("/recovery")
+		return nil
+	}
+	return m.startWithOptions(prompt, resume, workflow.Options{}, false)
+}
+
+func (m *conversation) startWithOptions(prompt string, resume bool, options workflow.Options, cancelTask bool) tea.Cmd {
+	if m.updates != nil || m.verifying {
+		m.notice = "Work is already running. Ctrl+C stops it."
+		return nil
+	}
+	if resume && (m.task.ID == "" || m.task.Terminal()) {
+		m.notice = "There is no unfinished task to resume."
+		return nil
+	}
+	if !resume && m.task.ID != "" && !m.task.Terminal() {
+		m.notice = "Use /resume to continue this task or /new to start another."
+		return nil
+	}
+	m.submitted = prompt
+	m.changeSummary = ""
+	m.notice = "Understanding request"
+	m.closePanel()
+	m.conversationFollowing = true
+	m.history.GotoBottom()
+	ctx, cancel := context.WithCancelCause(m.ctx)
+	m.cancel = cancel
+	if cancelTask {
+		cancel(workflow.ErrUserCancelled)
+	}
+	ch := &runMailbox{ready: make(chan struct{}, 1)}
+	m.started = time.Now()
+	m.now, m.lastText = m.started, time.Time{}
+	m.updates = ch
+	task, e := m.task, m.engine
+	project, policy, explicit := m.project, m.policy, m.explicit
+	e.Log = nil
+	var stream strings.Builder
+	var lastFlush time.Time
+	seenEvents, seenAttempts := len(task.Events), len(task.Attempts)
+	e.OnText = func(delta string) {
+		if stream.Len() >= 65536 {
+			return
+		}
+		stream.WriteString(delta)
+		if time.Since(lastFlush) < 100*time.Millisecond {
+			return
+		}
+		ch.publish(runUpdate{text: workspace.Clean(stream.String()), at: time.Now()})
+		lastFlush = time.Now()
+	}
+	e.OnUpdate = func(t domain.Task) {
+		clearText := len(t.Attempts) != seenAttempts || len(t.Attempts) > 0 && t.Attempts[len(t.Attempts)-1].Status != "running"
+		for _, ev := range t.Events[min(seenEvents, len(t.Events)):] {
+			if ev.Text != "" {
+				clearText = true
+			}
+		}
+		seenEvents, seenAttempts = len(t.Events), len(t.Attempts)
+		if clearText {
+			stream.Reset()
+			lastFlush = time.Time{}
+		}
+		ch.publish(runUpdate{task: t, saved: !resume && len(t.Turns) > len(task.Turns), clearText: clearText})
+	}
+	m.work.Go(func() {
+		saved := false
+		var err error
+		if task.ID == "" || (!resume && !task.Automatic) {
+			var cfg domain.Config
+			cfg, err = readAutoConfig(policy, explicit)
+			if err == nil {
+				task, err = e.NewAuto(ctx, project, prompt, cfg, workflow.ModelOverride{})
+			}
+			saved = err == nil
+			if !saved {
+				task = domain.Task{}
+			}
+			if saved {
+				ch.publish(runUpdate{task: task, saved: true})
+			}
+			prompt = ""
+		}
+		if err == nil {
+			if ctx.Err() == nil || (!task.Terminal() && errors.Is(context.Cause(ctx), workflow.ErrUserCancelled)) {
+				before := len(task.Turns)
+				options.FollowUp = prompt
+				task, err = e.Run(ctx, task.ID, options)
+				// An OnUpdate snapshot confirms a persisted follow-up, even if execution fails.
+				saved = saved || (err == nil && len(task.Turns) > before)
+				if err != nil {
+					if persisted, getErr := e.Store.Get(task.ID); getErr == nil {
+						task = persisted
+					}
+				}
+			} else {
+				err = ctx.Err()
+			}
+		}
+		ch.publish(runUpdate{task: task, err: err, done: true, saved: saved})
+	})
+	return waitRun(m.ctx, ch)
+}
+
+func (m *conversation) stopRun() {
+	m.cancelling = true
+	m.cancel(workflow.ErrUserCancelled)
+}
+
+func taskProject(t domain.Task) string {
+	if t.Repo != "" {
+		return t.Repo
+	}
+	return t.RepoHint
+}
+
+func (m *conversation) command(name string) tea.Cmd {
+	m.contentDirty = true
+	m.closePanel()
+	m.sessions = nil
+	m.notice = ""
+	switch name {
+	case "/exit":
+		return tea.Quit
+	case "/config":
+		return m.openSettings(false)
+	case "/limits":
+		return m.openSettings(true)
+	case "/new":
+		if m.updates != nil || m.verifying {
+			m.notice = "Stop active work before starting another conversation."
+			break
+		}
+		m.task = domain.Task{}
+		m.changeSummary = ""
+		m.conversationFollowing = true
+		m.historyIndex = -1
+	case "/sessions", "/tasks":
+		if m.updates != nil || m.verifying {
+			m.notice = "Wait for active work before switching conversations."
+			break
+		}
+		m.openPanel(name)
+		store, project := m.engine.Store, m.project
+		return func() tea.Msg {
+			tasks, err := store.List()
+			found := make([]domain.Task, 0)
+			for _, t := range tasks {
+				if taskProject(t) == project {
+					found = append(found, t)
+				}
+			}
+			return sessionsResult{found, err}
+		}
+	case "/resume":
+		return m.start("", true)
+	case "/cancel":
+		if m.cancel != nil {
+			m.stopRun()
+		} else {
+			m.notice = "No active work to stop."
+		}
+	case "/clear":
+		m.editor.Reset()
+		m.pasted = false
+	case "/status":
+		return tea.Batch(m.checkConnection(), m.refreshResources())
+	case "/usage":
+		m.openPanel(name)
+		return m.refreshResources()
+	case "/diff":
+		if m.task.Worktree == "" {
+			m.notice = "This conversation has no worktree."
+			break
+		}
+		m.openPanel(name)
+		m.details = "Reading changes…"
+		task, ctx := m.task, m.ctx
+		return func() tea.Msg {
+			snap, err := workspace.Changes(ctx, task.Worktree, task.Revision, true)
+			if err != nil {
+				return diffResult{task.ID, friendly(err.Error())}
+			}
+			if snap.Diff == "" {
+				return diffResult{task.ID, "No changes to display."}
+			}
+			return diffResult{task.ID, snap.Diff}
+		}
+	case "/editor":
+		return m.externalEditor()
+	default:
+		m.openPanel(name)
+	}
+	return nil
+}
+
+func (m *conversation) draftPath() string {
+	return filepath.Join(m.engine.Dir, "drafts", fmt.Sprintf("%x.txt", draftKey(m.project)))
+}
+
+func (m *conversation) loadDraft() {
+	if b, err := os.ReadFile(m.draftPath()); err == nil {
+		m.editor.SetValue(safeText(string(b)))
+		m.pasted = len(b) > 0
+	}
+}
+
+func (m *conversation) writeDraft() tea.Cmd {
+	if m.draftWriting {
+		return nil
+	}
+	m.draftWriting = true
+	path, value, revision := m.draftPath(), m.draftValue, m.draftRevision
+	done := make(chan draftWritten, 1)
+	m.work.Go(func() { done <- draftWritten{revision, saveDraft(path, value)} })
+	return func() tea.Msg { return <-done }
+}
+
+func (m *conversation) saveDraft() error {
+	value := m.editor.Value()
+	if m.paletteOpen {
+		value = m.paletteDraft
+	}
+	return saveDraft(m.draftPath(), value)
+}
+
+func saveDraft(path, value string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".draft-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(value)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (m *conversation) externalEditor() tea.Cmd {
+	if m.updates != nil {
+		return nil
+	}
+	editor := strings.Fields(os.Getenv("VISUAL"))
+	if len(editor) == 0 {
+		editor = strings.Fields(os.Getenv("EDITOR"))
+	}
+	if len(editor) == 0 {
+		m.notice = "Set VISUAL or EDITOR to open a draft."
+		return nil
+	}
+	if err := m.saveDraft(); err != nil {
+		m.notice = friendly(err.Error())
+		return nil
+	}
+	path := m.draftPath()
+	return tea.ExecProcess(exec.CommandContext(m.ctx, editor[0], append(editor[1:], path)...), func(err error) tea.Msg {
+		if err != nil {
+			return editorResult{err: err}
+		}
+		b, err := os.ReadFile(path)
+		return editorResult{string(b), err}
+	})
+}
+
+func safeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
 		}
 		return r
-	}, s), size)
-}
-
-func writeLines(out io.Writer, text string, maxLines int) {
-	lines := strings.Split(text, "\n")
-	for _, line := range lines[:min(maxLines, len(lines))] {
-		fmt.Fprintln(out, termText(line, 160))
-	}
+	}, s)
 }

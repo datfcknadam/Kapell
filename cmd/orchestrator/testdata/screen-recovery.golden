@@ -1,0 +1,29 @@
+Kapell                                                                                  R20.0.4-rc
+project · economy · auto                                                           Codex connected
+──────────────────────────────────────────────────────────────────────────────────────────────────
+! Execution interrupted
+A write stage stopped before completion. Review the retained workspace.
+❯ Inspect changes
+  Run verification
+  Accept partial result
+  Retry interrupted stage
+  Cancel task
+View the retained worktree and return with /resume.
+
+
+
+
+
+
+
+
+
+
+! Execution interrupted
+Review retained changes · /resume opens recovery
+──────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Describe your next task…
+↑↓ Navigate · Enter select · Esc history · /limits edit task limits
+──────────────────────────────────────────────────────────────────────────────────────────────────
+Codex 5h N/A · Week N/A · Context N/A
+Calls left N/A · Tokens ↑ N/A ↓ N/A

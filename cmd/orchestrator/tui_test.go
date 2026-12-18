@@ -1,0 +1,431 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"kapell/configs"
+	"kapell/internal/domain"
+	"kapell/internal/storage"
+	"kapell/internal/workflow"
+)
+
+func TestConversationPasteAndPalette(t *testing.T) {
+	m := newConversation(context.Background(), workflow.Engine{Dir: t.TempDir()}, "/project")
+	request := "/exit\n## Задание\n" + strings.Repeat("строка\n", 400)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(request), Paste: true})
+	if m.editor.Value() != request || len(m.matches()) != 0 || m.updates != nil {
+		t.Fatal("paste changed or executed the prompt")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if len(m.matches()) == 0 {
+		t.Fatal("palette unavailable with an existing draft")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.editor.Value() != request {
+		t.Fatal("palette lost the draft")
+	}
+	if err := m.saveDraft(); err != nil {
+		t.Fatal(err)
+	}
+	m.editor.Reset()
+	m.loadDraft()
+	if m.editor.Value() != request {
+		t.Fatal("draft recovery changed the prompt")
+	}
+}
+
+func TestConversationFirstRunGolden(t *testing.T) {
+	m := newConversation(context.Background(), workflow.Engine{}, "/project")
+	got := m.content()
+	want, err := os.ReadFile("testdata/conversation-first-run.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != strings.TrimSuffix(string(want), "\n") {
+		t.Fatalf("first run content changed: %q", got)
+	}
+	for _, size := range [][2]int{{80, 24}, {100, 30}, {120, 40}, {160, 50}, {200, 60}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		frame := m.View()
+		for _, line := range strings.Split(frame, "\n") {
+			if ansi.StringWidth(line) > size[0] {
+				t.Fatalf("frame line exceeds %v: %q", size, line)
+			}
+		}
+		if strings.Count(frame, "\n") >= size[1] || !strings.Contains(frame, "Describe your next task") {
+			t.Fatalf("layout at %v: %q", size, frame)
+		}
+	}
+}
+
+func TestUnexecutedChecks(t *testing.T) {
+	m := newConversation(context.Background(), workflow.Engine{}, "/project")
+	m.task = domain.Task{ID: "private-id", State: "completed", Handoff: domain.Handoff{Objective: "Question"}}
+	if got := m.content(); !strings.Contains(got, "Checks not run") || strings.Contains(got, "private-id") {
+		t.Fatal(got)
+	}
+}
+
+func TestRunMailboxCoalescesWithoutLosingAcceptance(t *testing.T) {
+	b := &runMailbox{ready: make(chan struct{}, 1)}
+	b.publish(runUpdate{task: domain.Task{ID: "one", State: "pending"}, saved: true})
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			for range 100 {
+				b.publish(runUpdate{text: "delta"})
+			}
+		})
+	}
+	workers.Wait()
+	b.publish(runUpdate{task: domain.Task{ID: "one", State: "implementing"}})
+	message := waitRun(t.Context(), b)().(runUpdate)
+	if !message.saved || message.task.State != "implementing" {
+		t.Fatalf("lost persisted request or newest snapshot: %+v", message)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if msg := waitRun(ctx, b)(); msg != nil {
+		t.Fatalf("subscriber returned %v after cancellation", msg)
+	}
+}
+
+func TestMailboxKeepsMessageBoundaryDuringCoalescing(t *testing.T) {
+	b := &runMailbox{ready: make(chan struct{}, 1)}
+	b.publish(runUpdate{text: "old streamed message"})
+	b.publish(runUpdate{task: domain.Task{ID: "one"}, clearText: true})
+	b.publish(runUpdate{task: domain.Task{ID: "one"}})
+	message := waitRun(t.Context(), b)().(runUpdate)
+	if !message.clearText || message.text != "" {
+		t.Fatalf("old streamed text would be repeated: %+v", message)
+	}
+}
+
+func TestActiveConversationRemainsInteractive(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	request := strings.Repeat("Keep the full request.\n", 250)
+	m.editor.SetValue(request)
+	m.submitted = request
+	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
+	m.cancel = cancel
+	m.started = time.Now().Add(-5 * time.Minute)
+	m.Update(runUpdate{saved: true, task: domain.Task{ID: "saved", State: "implementing",
+		Handoff:  domain.Handoff{Objective: request},
+		Attempts: []domain.Attempt{{Provider: "codex", Status: "running", Model: "gpt-6-sol", Started: m.started}},
+	}})
+	if m.editor.Value() != "" || !strings.Contains(m.content(), request) {
+		t.Fatal("submitted request was not moved out of the editor")
+	}
+	m.Update(heartbeat(time.Now()))
+	if got := m.View(); !strings.Contains(got, "No recent activity") || !strings.Contains(got, "Elapsed 5m") {
+		t.Fatal(got)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if !m.paletteOpen || !strings.Contains(m.View(), "Keyboard shortcuts") {
+		t.Fatal("command palette failed during active work")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("next draft")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.editor.Value() != "next draft" || !strings.Contains(m.View(), "current task") {
+		t.Fatal("draft editing or submission guard failed")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if got := m.View(); !strings.Contains(got, "Cancellation requested") || context.Cause(ctx) != workflow.ErrUserCancelled {
+		t.Fatal(got)
+	}
+	m.Update(runUpdate{done: true, task: domain.Task{ID: "saved", State: "cancelled"}})
+	if m.updates != nil || !strings.Contains(m.View(), "Cancelled") {
+		t.Fatal("terminal cancellation was not visible")
+	}
+}
+
+func TestResourceObservationAndUsage(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	if got := m.resourceBar(80); !strings.Contains(got, "5h N/A · Week N/A") {
+		t.Fatal(got)
+	}
+	used := 100
+	q := domain.Quota{State: "exhausted", Source: "account/rateLimits/read", ObservedAt: time.Now().Add(-3 * time.Minute),
+		Windows: map[string]domain.QuotaWindow{"primary": {UsedPercent: &used, WindowMinutes: 300, ResetsAt: time.Now().Add(time.Hour)}}}
+	m.Update(resourceUpdate{quotas: map[string]domain.Quota{"codex": q}})
+	if got := m.resourceBar(80); !strings.Contains(got, "5h 0% LOW stale") {
+		t.Fatal(got)
+	}
+	m.Update(resourceUpdate{quotas: map[string]domain.Quota{"codex": {State: "unknown"}}})
+	if got := m.resourceBar(80); !strings.Contains(got, "5h 0% LOW stale") {
+		t.Fatal("transient error discarded last observation", got)
+	}
+	available, in, out := 22, int64(29), int64(13)
+	q.ObservedAt = time.Now()
+	q.Windows["primary"] = domain.QuotaWindow{UsedPercent: &available, WindowMinutes: 300}
+	m.Update(resourceUpdate{quotas: map[string]domain.Quota{"codex": q}})
+	m.task.Attempts = []domain.Attempt{{Usage: domain.Usage{Input: &in, Output: &out}}, {Usage: domain.Usage{Scope: "thread_total", Input: &in}}}
+	if got := m.usage(); !strings.Contains(got, "5h · 78%") || !strings.Contains(got, "input 29 · output 13 · cached N/A · total 42") {
+		t.Fatal(got)
+	}
+}
+
+func TestDraftRejectedThenSavedAndScroll(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.editor.SetValue("Keep this draft")
+	m.submitted = m.editor.Value()
+	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
+	_, m.cancel = context.WithCancelCause(t.Context())
+	m.Update(runUpdate{done: true, err: os.ErrPermission})
+	if m.editor.Value() != "Keep this draft" || !strings.Contains(m.content(), "Request not submitted") {
+		t.Fatal(m.View())
+	}
+	m.submitted = m.editor.Value()
+	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
+	_, m.cancel = context.WithCancelCause(t.Context())
+	long := strings.Repeat("Long response with a detailed explanation.\n", 100)
+	task := domain.Task{ID: "one", State: "implementing", Turns: []domain.Turn{{Objective: "Keep this draft"}}, Config: domain.Config{Workflow: []domain.Step{{Role: "implementer"}}}, Results: map[int]domain.Result{0: {Text: long}}}
+	m.Update(runUpdate{saved: true, task: task})
+	if m.editor.Value() != "" || m.editor.Line() != 0 {
+		t.Fatal("editor was not reset")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	offset := m.history.YOffset
+	if m.conversationFollowing {
+		t.Fatal("viewport is unexpectedly following")
+	}
+	m.Update(runUpdate{text: "New streamed response", at: time.Now()})
+	if m.history.YOffset != offset {
+		t.Fatal("new response moved manual scroll position")
+	}
+	m.command("/request")
+	m.layout()
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.history.YOffset != offset {
+		t.Fatal("closing request panel moved history position")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if m.conversationFollowing {
+		t.Fatal("resize started following")
+	}
+}
+
+func TestRecoveryConfirmationAndPalette(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.task = domain.Task{ID: "interrupted", State: "waiting_for_user", Attempts: []domain.Attempt{{Status: "interrupted_write"}}}
+	m.showRecovery()
+	if m.panel != "/recovery" {
+		t.Fatal("recovery not shown")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.recoveryConfirm != 2 || m.updates != nil || !strings.Contains(m.content(), "continue the saved workflow through validation") {
+		t.Fatal(m.content())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.recoveryConfirm != -1 || m.panel != "/recovery" || m.updates != nil {
+		t.Fatal("escape did not dismiss confirmation safely")
+	}
+	m.editor.SetValue("next draft")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("us")})
+	if !strings.Contains(m.View(), "/usage") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.editor.Value() != "/usage" {
+		t.Fatal(m.editor.Value())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.editor.Value() != "next draft" || m.panel != "/recovery" {
+		t.Fatal("palette lost recovery or draft")
+	}
+}
+
+func TestConversationMarkdownAndCompletion(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	rendered := m.markdown("# Heading\n- list\n| Column | Value |\n| --- | --- |\n| α | 2 |\n```go\nfunc test() {}\n```\n\x1b[31m")
+	for _, want := range []string{"Heading", "• list", "Column │ Value", "α      │ 2", "func test() {}"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing %q: %s", want, rendered)
+		}
+	}
+	m.task = domain.Task{State: "completed", ID: "done", Config: domain.Config{Workflow: []domain.Step{{Role: "implementer"}, {Role: "tester"}}, Checks: [][]string{{"go", "test", "./..."}}}, Results: map[int]domain.Result{0: {Passed: true}, 1: {Passed: true}}}
+	if got := m.completionSummary(); !strings.Contains(got, "✓ go test ./...") || !strings.Contains(got, "✓ Execution completed") {
+		t.Fatal(got)
+	}
+	m.task.Results[1] = domain.Result{Passed: false, Text: "go: passed"}
+	if got := m.completionSummary(); strings.Contains(got, "✓ go test") || !strings.Contains(got, "Checks failed") {
+		t.Fatal(got)
+	}
+}
+
+func TestConversationScreenGoldens(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.connection = "Codex connected"
+	m.profile = "economy · auto"
+	cases := []struct {
+		name    string
+		prepare func()
+	}{
+		{"first-run", func() {}},
+		{"palette", func() { m.editor.SetValue("/us") }},
+		{"recovery", func() {
+			m.editor.Reset()
+			m.task = domain.Task{ID: "recovery", State: "waiting_for_user", Attempts: []domain.Attempt{{Status: "interrupted_write"}}}
+			m.showRecovery()
+		}},
+		{"completion", func() {
+			m.closePanel()
+			m.task = domain.Task{ID: "complete", State: "completed", Turns: []domain.Turn{{Objective: "Fix transaction handling."}}, Config: domain.Config{Workflow: []domain.Step{{Role: "implementer"}, {Role: "tester"}}, Checks: [][]string{{"go", "test", "./..."}}}, Results: map[int]domain.Result{0: {Passed: true, Text: "## Changes\n- Fixed rollback"}, 1: {Passed: true}}}
+			m.changeSummary = "2 changed files · +20 / -4 lines"
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.prepare()
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+			lines := strings.Split(ansi.Strip(m.View()), "\n")
+			for i, line := range lines {
+				lines[i] = strings.TrimRight(line, " ")
+			}
+			got := strings.Join(lines, "\n") + "\n"
+			path := "testdata/screen-" + tc.name + ".golden"
+			if os.Getenv("UPDATE_GOLDEN") == "1" {
+				if err := os.WriteFile(path, []byte(got), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil || string(want) != got {
+				t.Fatalf("screen differs: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
+func TestSettingsPersistAndKeepDraft(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.policy = filepath.Join(t.TempDir(), "config.yaml")
+	config := strings.Replace(string(configs.Default), "max_seconds: 900", "max_seconds: 900\n  allowed_models: [] # deliberately block new models", 1)
+	if err := os.WriteFile(m.policy, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.editor.SetValue("Unsubmitted draft")
+	m.command("/config")
+	m.layout()
+	if m.settings == nil || !strings.Contains(m.View(), "Time limit (seconds)") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("-1")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.settings == nil || !strings.Contains(m.settings.error, "non-negative integer") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("7200")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.settings != nil || m.editor.Value() != "Unsubmitted draft" {
+		t.Fatal(m.View())
+	}
+	cfg, err := readConfig(m.policy)
+	if err != nil || cfg.Resources.MaxSeconds != 7200 || cfg.Resources.AllowedModels == nil || len(cfg.Resources.AllowedModels) != 0 {
+		t.Fatalf("settings not preserved: %+v, %v", cfg.Resources, err)
+	}
+	data, err := os.ReadFile(m.policy)
+	if err != nil || !strings.Contains(string(data), "deliberately block new models") {
+		t.Fatal("existing YAML comment was lost", err)
+	}
+	m.command("/config")
+	m.settings.selected = len(m.settings.fields) + 1
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.settings.yamlEditor == nil {
+		t.Fatal("YAML editor did not open")
+	}
+	m.settings.yamlEditor.SetValue(string(data) + "\nunknown_setting: true\n")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.settings == nil || !strings.Contains(m.settings.error, "unknown_setting") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	unchanged, _ := os.ReadFile(m.policy)
+	if string(unchanged) != string(data) || m.editor.Value() != "Unsubmitted draft" {
+		t.Fatal("unsaved YAML edits changed persisted configuration or draft")
+	}
+}
+
+func TestTaskLimitsArePersistedWithoutExecution(t *testing.T) {
+	store, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	m := newConversation(t.Context(), workflow.Engine{Store: store}, "/project")
+	m.task = domain.Task{ID: "paused", State: "waiting_for_user", Config: domain.Config{Workflow: []domain.Step{{Role: "implementer"}}, Resources: domain.ResourceBudget{MaxSeconds: 900, MaxTurns: 6, AllowedModels: []string{domain.GPT6Luna}}}, Attempts: []domain.Attempt{{Status: "interrupted_write"}}}
+	if err := store.Create(&m.task); err != nil {
+		t.Fatal(err)
+	}
+	m.command("/limits")
+	m.settings.fields[0].value = "7200"
+	m.settings.fields[1].value = "20"
+	m.settings.fields[2].value = "0"
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if !strings.Contains(m.View(), "Settings saved") {
+		t.Fatal(m.View())
+	}
+	task, err := store.Get(m.task.ID)
+	if err != nil || task.Config.Resources.MaxSeconds != 7200 || task.Config.Resources.MaxTurns != 20 || task.Config.Resources.MaxRepairs == nil || *task.Config.Resources.MaxRepairs != 0 || !slices.Equal(task.Config.Resources.AllowedModels, []string{domain.GPT6Luna}) || task.State != "waiting_for_user" || len(task.Attempts) != 1 || task.Attempts[0].Status != "interrupted_write" {
+		t.Fatalf("unexpected saved task: %+v %v", task, err)
+	}
+}
+
+func TestFullHistoryAndMouseScrolling(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.width, m.height = 80, 24
+	request := "Beginning of request\n" + strings.Repeat("details\n", 70) + "End of request"
+	index := 0
+	m.task = domain.Task{ID: "history", State: "implementing", Turns: []domain.Turn{{Objective: request}}, Config: domain.Config{Workflow: []domain.Step{{Role: "implementer"}}}, Attempts: []domain.Attempt{{Status: "running", Provider: "codex", Model: "gpt-6-sol"}}, Events: []domain.Event{{Attempt: &index, Text: "I will inspect the code."}, {Attempt: &index, Message: "codex item.completed · Reading main.go"}, {Attempt: &index, Text: "Now I will run the checks."}}}
+	m.layout()
+	content := ansi.Strip(m.content())
+	previous := -1
+	for _, want := range []string{"Beginning of request", "End of request", "I will inspect the code.", "Reading main.go", "Now I will run the checks."} {
+		pos := strings.Index(content, want)
+		if pos <= previous {
+			t.Fatalf("missing or out-of-order %q", want)
+		}
+		previous = pos
+	}
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	offset := m.history.YOffset
+	if m.conversationFollowing || m.history.AtBottom() {
+		t.Fatal("mouse wheel did not scroll the history")
+	}
+	m.Update(runUpdate{text: "New live commentary", at: time.Now()})
+	if m.history.YOffset != offset {
+		t.Fatal("new output moved the manual scroll position")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlHome})
+	if m.history.YOffset != 0 || !strings.Contains(m.history.View(), "Beginning of request") {
+		t.Fatal(m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlEnd})
+	if !m.conversationFollowing || !strings.Contains(m.history.View(), "New live commentary") {
+		t.Fatal(m.View())
+	}
+}

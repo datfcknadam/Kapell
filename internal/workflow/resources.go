@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"kapell/internal/domain"
@@ -28,7 +29,7 @@ func resourceGate(t *domain.Task, step domain.Step) string {
 	if b.MaxTurns == 0 && (b.MaxRepairs == nil || step.Role != "fixer") {
 		return ""
 	}
-	turns, repairs := resourceCounts(t)
+	turns, repairs := ResourceCounts(t)
 	if b.MaxTurns > 0 && turns >= b.MaxTurns {
 		return fmt.Sprintf("provider turn budget exhausted (%d); increase resources.max_turns to continue", b.MaxTurns)
 	}
@@ -45,7 +46,7 @@ func reportedOutsidePolicy(response domain.Response, resources domain.ResourceBu
 			(domain.AutomaticEffortLevel(effort) < 0 || domain.AutomaticEffortLevel(effort) > resources.Routing(policy).EffortLimit()))
 }
 
-func resourceCounts(t *domain.Task) (turns, repairs int) {
+func ResourceCounts(t *domain.Task) (turns, repairs int) {
 	for _, turn := range t.Turns {
 		if turn.Classification != nil && turn.Classification.Requested {
 			turns++
@@ -61,4 +62,29 @@ func resourceCounts(t *domain.Task) (turns, repairs int) {
 		}
 	}
 	return
+}
+
+// SetResourceBudget updates an idle task without dispatching a provider call.
+func (e Engine) SetResourceBudget(id string, expected, budget domain.ResourceBudget) (domain.Task, error) {
+	if err := budget.Validate(); err != nil {
+		return domain.Task{}, err
+	}
+	owner := uuid()
+	if err := e.Store.Claim(id, owner); err != nil {
+		return domain.Task{}, err
+	}
+	defer e.Store.Release(id, owner)
+	t, err := e.Store.Get(id)
+	if err != nil {
+		return t, err
+	}
+	if !reflect.DeepEqual(t.Config.Resources, expected) {
+		return t, errors.New("task limits changed; reopen settings")
+	}
+	if t.Terminal() && t.State != "completed" {
+		return t, errors.New("task has already finished")
+	}
+	t.Config.Resources = budget
+	e.log(&t, "updated task resources")
+	return t, e.Store.Save(&t, owner)
 }

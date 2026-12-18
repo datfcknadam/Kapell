@@ -185,6 +185,23 @@ exit 1
 	if err != nil || result.State != "waiting_for_user" || len(result.Attempts) != 1 {
 		t.Fatalf("unexpected replay: %+v %v", result, err)
 	}
+	verified, verifyErr := e.VerifyPartial(ctx, task.ID)
+	if verifyErr != nil || !verified.Passed {
+		t.Fatalf("partial verification: %+v %v", verified, verifyErr)
+	}
+	saved, err := e.Store.Get(task.ID)
+	if err != nil || saved.State != "waiting_for_user" || saved.Attempts[0].Status != "interrupted_write" || len(saved.Results) != 0 {
+		t.Fatalf("preview changed saved recovery: %+v %v", saved, err)
+	}
+	if err = e.Store.Claim(task.ID, "other-worker"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.VerifyPartial(ctx, task.ID); err == nil {
+		t.Fatal("verification ignored the active lease")
+	}
+	if err = e.Store.Release(task.ID, "other-worker"); err != nil {
+		t.Fatal(err)
+	}
 	result, err = e.Run(ctx, task.ID, Options{AcceptInterrupted: true})
 	if err != nil || result.State != "completed" || len(result.Attempts) != 1 {
 		t.Fatalf("accept: %+v %v", result, err)
@@ -227,6 +244,42 @@ func TestCancellationStopsActiveProvider(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("cancellation did not stop active provider")
+	}
+}
+
+func TestContextCancellationKeepsPartialWork(t *testing.T) {
+	e, repo := setup(t)
+	provider := executable(t, cliHeader+`
+printf 'partial\n' > tracked.txt
+echo '{"type":"item.started","item":{"type":"command_execution"}}'
+sleep 40
+`+cliDone)
+	cfg := domain.Config{
+		ContextBytes: 8192,
+		Providers:    map[string]domain.ProviderConfig{"codex": {Kind: "codex", Command: provider}},
+		Workflow:     []domain.Step{{Role: "implementer", Provider: "codex"}, {Role: "tester", Provider: "local"}},
+		Checks:       [][]string{{"grep", "-qx", "partial", "tracked.txt"}},
+	}
+	deadline, stop := context.WithTimeout(t.Context(), 8*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancelCause(deadline)
+	defer cancel(nil)
+	task, err := e.New(ctx, repo, "Change tracked.txt", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.OnUpdate = func(snapshot domain.Task) {
+		if n := len(snapshot.Attempts); n > 0 && snapshot.Attempts[n-1].ToolActive {
+			cancel(ErrUserCancelled)
+		}
+	}
+	result, err := e.Run(ctx, task.ID, Options{})
+	if err != nil || result.State != "cancelled" {
+		t.Fatalf("cancellation outcome %s: %v", result.State, err)
+	}
+	body, err := os.ReadFile(filepath.Join(result.Worktree, "tracked.txt"))
+	if err != nil || string(body) != "partial\n" || len(result.Handoff.ChangedFiles) != 1 {
+		t.Fatalf("worktree or checkpoint lost: %q, %v, %v", body, result.Handoff.ChangedFiles, err)
 	}
 }
 
@@ -287,15 +340,24 @@ esac
 }
 
 func TestResumeAfterCodexStartupDenied(t *testing.T) {
+	testResumeCodex(t, "Operation not permitted", "local permissions")
+}
+
+func TestResumeAfterCodexNetworkError(t *testing.T) {
+	testResumeCodex(t, "error sending request: could not resolve host", "could not reach the provider")
+}
+
+func testResumeCodex(t *testing.T, reason, want string) {
+	t.Helper()
 	e, repo := setup(t)
 	marker := filepath.Join(t.TempDir(), "recovered")
 	provider := executable(t, cliHeader+fmt.Sprintf(`
 if ! test -f %q; then
-  printf 'Error: Operation not permitted\n' >&2
+  printf '%%s\n' '{"type":"error","message":%q}'
   exit 1
 fi
 printf 'modified\n' > tracked.txt
-`, marker)+cliDone)
+`, marker, reason)+cliDone)
 	cfg := domain.Config{ContextBytes: 8192,
 		Providers: map[string]domain.ProviderConfig{"codex": {Kind: "codex", Command: provider}},
 		Workflow:  []domain.Step{{Role: "implementer", Provider: "codex"}, {Role: "tester"}},
@@ -307,7 +369,7 @@ printf 'modified\n' > tracked.txt
 		t.Fatal(err)
 	}
 	first, err := e.Run(ctx, task.ID, Options{})
-	if err != nil || first.State != "waiting_for_user" || !strings.Contains(first.Message, "local permissions") {
+	if err != nil || first.State != "waiting_for_user" || !strings.Contains(first.Message, want) {
 		t.Fatalf("startup outcome: %s, %q, %v", first.State, first.Message, err)
 	}
 	if err := os.WriteFile(marker, nil, 0600); err != nil {

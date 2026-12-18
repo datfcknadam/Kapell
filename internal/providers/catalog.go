@@ -9,15 +9,20 @@ import (
 )
 
 type rateWindow struct {
-	UsedPercent *int   `json:"usedPercent"`
-	ResetsAt    *int64 `json:"resetsAt"`
+	WindowDurationMins int    `json:"windowDurationMins"`
+	UsedPercent        *int   `json:"usedPercent"`
+	ResetsAt           *int64 `json:"resetsAt"`
+}
+
+type rateBucket struct {
+	LimitID   string      `json:"limitId,omitempty"`
+	Primary   *rateWindow `json:"primary,omitempty"`
+	Secondary *rateWindow `json:"secondary,omitempty"`
 }
 
 type rateLimits struct {
-	RateLimits struct {
-		Primary   *rateWindow `json:"primary,omitempty"`
-		Secondary *rateWindow `json:"secondary,omitempty"`
-	}
+	RateLimits          rateBucket
+	RateLimitsByLimitID map[string]rateBucket `json:"rateLimitsByLimitId"`
 }
 
 func (a *adapter) codexQuota(ctx context.Context) domain.Quota {
@@ -35,23 +40,23 @@ func (a *adapter) readRateLimits(ctx context.Context) (rateLimits, error) {
 }
 
 func (limits rateLimits) quota() domain.Quota {
-	q := domain.Quota{State: "unknown", Scope: domain.QuotaUnknown}
-	for name, window := range map[string]*rateWindow{"primary": limits.RateLimits.Primary, "secondary": limits.RateLimits.Secondary} {
-		if window == nil || window.UsedPercent == nil {
-			continue
+	q := domain.Quota{State: "unknown", Scope: domain.QuotaUnknown, ObservedAt: time.Now(), Source: "account/rateLimits/read"}
+	add := func(name string, window *rateWindow, gate bool) {
+		if window == nil || window.UsedPercent == nil || *window.UsedPercent < 0 || *window.UsedPercent > 100 {
+			return
 		}
 		at := time.Time{}
 		if window.ResetsAt != nil && *window.ResetsAt > 0 {
 			at = time.Unix(*window.ResetsAt, 0)
 		}
 		if q.Windows == nil {
-			q.Windows = make(map[string]domain.QuotaWindow, 2)
+			q.Windows = make(map[string]domain.QuotaWindow)
 		}
-		q.Windows[name] = domain.QuotaWindow{UsedPercent: window.UsedPercent, ResetsAt: at}
-		if *window.UsedPercent >= 100 {
-			if !at.IsZero() && !at.After(time.Now()) {
-				continue
-			}
+		q.Windows[name] = domain.QuotaWindow{UsedPercent: window.UsedPercent, ResetsAt: at, WindowMinutes: window.WindowDurationMins}
+		if !gate || (!at.IsZero() && !at.After(q.ObservedAt)) {
+			return
+		}
+		if *window.UsedPercent == 100 {
 			q.State, q.Scope = "exhausted", domain.QuotaProvider
 			if at.After(q.ResetsAt) {
 				q.ResetsAt = at
@@ -59,6 +64,15 @@ func (limits rateLimits) quota() domain.Quota {
 		} else if q.State == "unknown" {
 			q.State, q.Scope = "available", domain.QuotaProvider
 		}
+	}
+	add("primary", limits.RateLimits.Primary, true)
+	add("secondary", limits.RateLimits.Secondary, true)
+	for id, bucket := range limits.RateLimitsByLimitID {
+		if id == limits.RateLimits.LimitID {
+			continue
+		}
+		add(id+"/primary", bucket.Primary, false)
+		add(id+"/secondary", bucket.Secondary, false)
 	}
 	return q
 }
