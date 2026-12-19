@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,11 +24,26 @@ type settingField struct {
 	number                   bool
 }
 
+func (f settingField) choices() []string {
+	switch f.path {
+	case "resources.max_effort":
+		return []string{"", "none", "minimal", "low", "medium", "high"}
+	case "execution_mode":
+		return []string{"", string(domain.ExecutionAuto), string(domain.ExecutionFast), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
+	case "routing.policy":
+		return []string{"", "economy", "balanced", "quality"}
+	case "routing.classifier.mode":
+		return []string{"", "off", "heuristic", "llm", "hybrid"}
+	}
+	return nil
+}
+
 type settingsForm struct {
 	fields     []settingField
 	initial    []string
 	yamlEditor *textarea.Model
 	selected   int
+	option     int
 	editing    bool
 	input      textinput.Model
 	original   []byte
@@ -150,6 +166,21 @@ func (m *conversation) settingsKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if f.editing {
+		if choices := f.fields[f.selected].choices(); len(choices) > 0 {
+			switch msg.String() {
+			case "esc":
+				f.editing = false
+			case "up", "shift+tab":
+				f.option = max(0, f.option-1)
+			case "down", "tab":
+				f.option = min(len(choices)-1, f.option+1)
+			case "enter":
+				f.fields[f.selected].value = choices[f.option]
+				f.editing = false
+				f.error = ""
+			}
+			return nil
+		}
 		switch msg.String() {
 		case "esc":
 			f.editing = false
@@ -183,6 +214,11 @@ func (m *conversation) settingsKey(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			return m.editConfigYAML(data)
+		}
+		if choices := f.fields[f.selected].choices(); len(choices) > 0 {
+			f.option = max(0, slices.Index(choices, f.fields[f.selected].value))
+			f.editing = true
+			return nil
 		}
 		f.input.SetValue(f.fields[f.selected].value)
 		f.input.CursorEnd()
@@ -232,6 +268,26 @@ func (m *conversation) settingsContent() string {
 	}
 	if f.error != "" {
 		fmt.Fprintln(&b, m.theme.failure.Render(safeText(f.error)))
+	}
+	if f.editing {
+		field := f.fields[f.selected]
+		if choices := field.choices(); len(choices) > 0 {
+			fmt.Fprintln(&b, m.theme.heading.Render(field.label))
+			visible := max(1, m.history.Height-5)
+			start := max(0, f.option-visible+1)
+			for i := start; i < min(len(choices), start+visible); i++ {
+				label := choices[i]
+				if label == "" {
+					label = "(default)"
+				}
+				marker, style := "  ", m.theme.text
+				if i == f.option {
+					marker, style = "❯ ", m.theme.heading
+				}
+				fmt.Fprintln(&b, style.Render(marker+label))
+			}
+			return b.String()
+		}
 	}
 	visible := max(1, m.history.Height-6)
 	start := max(0, f.selected-visible+1)

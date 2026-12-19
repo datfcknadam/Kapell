@@ -30,6 +30,7 @@ type codexRPCClient struct {
 	activeSession, model, effort string
 	totals                       appTokenCount
 	rolloutPath, sessionsDir     string
+	cleanup                      func()
 }
 
 type codexRPCMessage struct {
@@ -93,6 +94,9 @@ func (c *codexRPCClient) close() {
 	_ = c.input.Close()
 	_ = c.output.Close()
 	_ = c.cmd.Wait()
+	if c.cleanup != nil {
+		c.cleanup()
+	}
 }
 
 func (c *codexRPCClient) initialize() error {
@@ -175,12 +179,23 @@ func (a *adapter) openCodexAppServer(ctx context.Context, r domain.Request) (*co
 		return nil, err
 	}
 	args := append(sandbox, codexPolicy()...)
+	tempPolicy, cleanup, err := codexTempPolicy(r)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, tempPolicy...)
 	args = append(args, codexRolePolicy(r.Role)...)
 	args = append(args, "-c", "approval_policy=\"never\"")
 	if r.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(r.Effort))
 	}
-	return startCodexRPC(ctx, executable, r.Directory, "", args)
+	rpc, err := startCodexRPC(ctx, executable, r.Directory, "", args)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	rpc.cleanup = cleanup
+	return rpc, nil
 }
 
 type appTokenCount struct {

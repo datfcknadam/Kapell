@@ -117,7 +117,17 @@ func (m *conversation) chrome(width int) []string {
 		left = ansi.Truncate(left, max(1, width-ansi.StringWidth(right)-2), "…")
 		return left + strings.Repeat(" ", max(1, width-ansi.StringWidth(left)-ansi.StringWidth(right))) + right
 	}
-	title := pair(t.heading.Render("Kapell"), t.muted.Render(version))
+	project := filepath.Base(m.project)
+	titleText := "Kapell"
+	sourceRevision := ""
+	for _, w := range m.workspaces {
+		if w.path == m.project {
+			titleText += " · " + w.label()
+			sourceRevision = w.revision
+			break
+		}
+	}
+	title := pair(t.heading.Render(line(titleText)), t.muted.Render(version))
 	connection := m.connection
 	if q, ok := m.quotas["codex"]; ok && len(q.Windows) > 0 && time.Since(q.ObservedAt) <= quotaTTL {
 		connection = "Codex connected"
@@ -126,7 +136,13 @@ func (m *conversation) chrome(width int) []string {
 	if m.task.ID != "" && m.panel != "/config" && m.task.Config.Execution != "" {
 		profile = profileLabel(m.task.Config)
 	}
-	subtitle := pair(t.text.Render(line(filepath.Base(m.project)+" · "+profile)), t.muted.Render(line(connection)))
+	if m.task.Revision != "" {
+		project += " · task " + shortRevision(m.task.Revision)
+		if sourceRevision != "" && sourceRevision != m.task.Revision {
+			project += " (pinned)"
+		}
+	}
+	subtitle := pair(t.text.Render(line(project+" · "+profile)), t.muted.Render(line(connection)))
 	divider := t.divider.Render(strings.Repeat("─", width))
 	activity, detail := m.liveActivity()
 	style := t.accent
@@ -147,7 +163,7 @@ func (m *conversation) chrome(width int) []string {
 	if m.notice != "" && m.updates != nil && !m.cancelling && m.notice != "Understanding request" {
 		detail = m.notice + " · " + detail
 	}
-	footer := "Enter send · Alt+Enter newline · Wheel/PgUp history · / commands"
+	footer := "Enter send · Alt+Enter newline · Drag copy · Wheel history · / commands"
 	if m.historySearch {
 		footer = "Prompt history · Ctrl+R older · Enter send · Esc close"
 	}
@@ -160,10 +176,16 @@ func (m *conversation) chrome(width int) []string {
 	if m.panel != "" && m.panel != "/recovery" {
 		footer = "Esc conversation · Wheel / PgUp / PgDn scroll · Ctrl+P commands"
 	}
+	if m.panel == "/workspace" {
+		footer = "↑↓ Select worktree · Enter open · Esc return"
+	}
 	if m.settings != nil {
 		footer = "↑↓ Select · Enter edit · Ctrl+S save · Esc discard"
 		if m.settings.editing {
 			footer = "Enter apply value · Esc cancel edit"
+			if len(m.settings.fields[m.settings.selected].choices()) > 0 {
+				footer = "↑↓ Select value · Enter apply · Esc cancel"
+			}
 		}
 		if m.settings.yamlEditor != nil {
 			footer = "Edit YAML · Ctrl+S validate and save · Esc discard YAML edits"
@@ -182,6 +204,17 @@ func (m *conversation) chrome(width int) []string {
 }
 
 func (m *conversation) View() string {
+	if m.selection != nil && m.selection.dragging {
+		return m.selection.render()
+	}
+	screen := m.screen()
+	if s := m.selection; s != nil && screen == strings.Join(s.rows, "\n") {
+		return s.render()
+	}
+	return screen
+}
+
+func (m *conversation) screen() string {
 	width := max(4, m.width-2)
 	fixed := m.chrome(width)
 	rows := append([]string{}, fixed[:3]...)
@@ -215,7 +248,7 @@ func (m *conversation) content() string {
 	}
 	switch m.panel {
 	case "/help":
-		fmt.Fprintln(&b, "Enter send · Ctrl+J or Alt+Enter insert newline\nPaste inserts text · Ctrl+R search prompts · Ctrl+C stop or exit\nWheel / PageUp/PageDown scroll · Ctrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
+		fmt.Fprintln(&b, "Enter send · Ctrl+J or Alt+Enter insert newline\nPaste inserts text · Ctrl+R search prompts · Ctrl+C stop or exit\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
 		for _, c := range palette {
 			fmt.Fprintf(&b, "%s  %s\n", c.name, c.explanation)
 		}
@@ -225,6 +258,8 @@ func (m *conversation) content() string {
 		return m.recoveryContent()
 	case "/config", "/limits":
 		return m.settingsContent()
+	case "/workspace":
+		return m.workspaceContent()
 	case "/checks":
 		for i, step := range t.Config.Workflow {
 			if result, ok := t.Results[i]; ok && !result.Skipped && step.Role == "tester" {
@@ -265,6 +300,12 @@ func (m *conversation) content() string {
 		}
 	default:
 		if t.ID == "" {
+			if m.submitted != "" {
+				fmt.Fprintln(&b, m.theme.heading.Render("You"))
+				fmt.Fprintln(&b, safeText(m.submitted))
+				fmt.Fprintln(&b, m.theme.muted.Render("Submitting request…"))
+				return b.String()
+			}
 			if m.notice != "" && m.updates == nil {
 				return m.theme.failure.Render("! Request not submitted") + "\n" + safeText(m.notice) + "\n\nYour draft is available below."
 			}
@@ -297,6 +338,11 @@ func (m *conversation) content() string {
 			if t.Message != "" && !m.hasInterruptedWrite() {
 				fmt.Fprintln(&b, m.theme.warning.Render(friendly(t.Message)))
 			}
+		}
+		if m.submitted != "" {
+			fmt.Fprintln(&b, m.theme.heading.Render("You"))
+			fmt.Fprintln(&b, safeText(m.submitted))
+			fmt.Fprintln(&b, m.theme.muted.Render("Submitting request…"))
 		}
 	}
 	return b.String()

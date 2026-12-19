@@ -197,7 +197,8 @@ func codexPolicy() []string {
 	return []string{
 		"-c", "model_provider=\"openai\"", "-c", "web_search=\"disabled\"",
 		"-c", "cli_auth_credentials_store=\"auto\"",
-		"-c", "shell_environment_policy.inherit=\"none\"", "-c", "shell_environment_policy.include_only=[\"PATH\"]",
+		"-c", "shell_environment_policy.inherit=\"none\"", "-c", "shell_environment_policy.include_only=[\"PATH\",\"TMPDIR\"]",
+		"-c", "shell_environment_policy.set.PATH=" + strconv.Quote(os.Getenv("PATH")),
 		"-c", "allow_login_shell=false", "-c", "mcp_servers={}", "-c", "notify=[]",
 		"--disable", "hooks", "--disable", "apps", "--disable", "plugins",
 	}

@@ -13,6 +13,7 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import signal
 import sqlite3
 import struct
@@ -403,6 +404,53 @@ def run(binary, output):
             assert b"\x1b[38;" not in term.capture and b"\x1b[48;" not in term.capture
         finally:
             term.close()
+        if sys.platform == "darwin":
+            repo,state,config=repo_fixture(base/"workspace-selection","codex-success")
+            branch=repo.parent/"next worktree"
+            subprocess.run(["git","-C",str(repo),"worktree","add","-b","next",str(branch)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            tools=repo.parent/"tools"
+            tools.mkdir()
+            copied=tools/"clipboard.txt"
+            (tools/"pbcopy").write_text(f"#!/bin/sh\ncat > {shlex.quote(str(copied))}\n")
+            (tools/"pbcopy").chmod(0o700)
+            git=shutil.which("git")
+            (tools/"git").write_text(f'#!/bin/sh\ncase " $* " in *" rev-parse --verify HEAD "*) sleep 1;; esac\nexec {shlex.quote(git)} "$@"\n')
+            (tools/"git").chmod(0o700)
+            previous_path=os.environ["PATH"]
+            try:
+                os.environ["PATH"]=str(tools)+os.pathsep+previous_path
+                term=Terminal(binary,repo,state,config)
+            finally:
+                os.environ["PATH"]=previous_path
+            try:
+                term.expect("Source Git worktree")
+                term.send("\x1b[B")
+                term.expect("❯ next@")
+                term.send("\r")
+                term.expect("next@")
+                term.expect("Start a conversation")
+                frame=term.screen().text().splitlines()
+                phrase="Start a conversation"
+                row=next(i for i,s in enumerate(frame) if phrase in s)
+                col=frame[row].index(phrase)+1
+                term.send(f"\x1b[<0;{col};{row+1}M\x1b[<32;{col+len(phrase)-1};{row+1}M\x1b[<0;{col+len(phrase)-1};{row+1}m")
+                deadline=time.monotonic()+3
+                while not copied.exists() and time.monotonic()<deadline:
+                    term.pump()
+                assert copied.read_text()==phrase, "mouse selection did not copy visible text"
+                request="Create marker.txt containing KAPELL_SMOKE_OK.\n"+"Keep the edit isolated.\n"*70+"End of request."
+                term.paste(request)
+                term.expect("End of request.")
+                term.send("\r")
+                latency=term.expect("Submitting request…",timeout=1)
+                term.expect("Describe your next task…",timeout=1)
+                print(f"Enter to pending history {latency:.1f} ms; mouse copy and branch selection passed",flush=True)
+                term.expect("Execution completed",timeout=30)
+                task=saved_task(state)
+                assert Path(task["repo"])==branch.resolve()
+                assert task["revision"]==subprocess.check_output(["git","-C",str(branch),"rev-parse","HEAD"],text=True).strip()
+            finally:
+                term.close()
     print("PTY settings, task limits, mouse and keyboard history, preserved agent messages, completion, recovery, cancellation, rejected draft, monochrome and five layouts passed")
 
 

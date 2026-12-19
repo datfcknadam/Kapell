@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix="kapell-tui-") as state:
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(TERM="xterm-256color", NO_COLOR="1")
-        os.execv(binary, [binary, "--state-dir", state])
+        os.execv(binary, [binary, "--state-dir", state, "tui", "--repo", os.getcwd()])
     capture = bytearray()
 
     def resize(columns, rows):

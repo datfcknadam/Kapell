@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"kapell/internal/domain"
 	"kapell/internal/storage"
 	"kapell/internal/workflow"
+	"kapell/internal/workspace"
 )
 
 func TestConversationPasteAndPalette(t *testing.T) {
@@ -115,7 +117,6 @@ func TestActiveConversationRemainsInteractive(t *testing.T) {
 	defer cancel(nil)
 	m := newConversation(t.Context(), workflow.Engine{}, "/project")
 	request := strings.Repeat("Keep the full request.\n", 250)
-	m.editor.SetValue(request)
 	m.submitted = request
 	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
 	m.cancel = cancel
@@ -180,8 +181,7 @@ func TestResourceObservationAndUsage(t *testing.T) {
 
 func TestDraftRejectedThenSavedAndScroll(t *testing.T) {
 	m := newConversation(t.Context(), workflow.Engine{}, "/project")
-	m.editor.SetValue("Keep this draft")
-	m.submitted = m.editor.Value()
+	m.submitted = "Keep this draft"
 	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
 	_, m.cancel = context.WithCancelCause(t.Context())
 	m.Update(runUpdate{done: true, err: os.ErrPermission})
@@ -189,6 +189,7 @@ func TestDraftRejectedThenSavedAndScroll(t *testing.T) {
 		t.Fatal(m.View())
 	}
 	m.submitted = m.editor.Value()
+	m.editor.Reset()
 	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
 	_, m.cancel = context.WithCancelCause(t.Context())
 	long := strings.Repeat("Long response with a detailed explanation.\n", 100)
@@ -215,6 +216,105 @@ func TestDraftRejectedThenSavedAndScroll(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	if m.conversationFollowing {
 		t.Fatal("resize started following")
+	}
+}
+
+func TestSubmitImmediatelyAndRestoreRejectedRequest(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{Dir: t.TempDir()}, "/project")
+	m.policy = filepath.Join(t.TempDir(), "missing.yaml")
+	m.explicit = true
+	m.editor.SetValue("First request")
+	_, wait := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.editor.Value() != "" || !strings.Contains(m.content(), "First request") ||
+		!strings.Contains(m.content(), "Submitting request") || m.draftText() != "First request" {
+		t.Fatal("request did not move to history immediately", m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Next draft")})
+	m.work.Wait()
+	update := wait().(runUpdate)
+	if !update.done || update.err == nil {
+		t.Fatal("expected a rejected request", update)
+	}
+	m.Update(update)
+	if m.editor.Value() != "First request\n\nNext draft" || m.submitted != "" {
+		t.Fatal("rejected request or next draft lost", m.editor.Value())
+	}
+}
+
+func TestAcceptedSubmissionPreservesIdenticalNewDraft(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.submitted = "repeat"
+	m.editor.SetValue("repeat")
+	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
+	m.Update(runUpdate{saved: true, task: domain.Task{ID: "one", State: "pending", Turns: []domain.Turn{{Objective: "repeat"}}}})
+	if m.editor.Value() != "repeat" || m.submitted != "" {
+		t.Fatal("new draft was cleared by persistence of the previous request")
+	}
+}
+
+func TestScreenSelectionCopiesPlainUnicodeAndReverseDrag(t *testing.T) {
+	s := screenSelection{
+		rows:  []string{"prefix \x1b[34mпривет 世界\x1b[0m", "ещё текст   "},
+		start: image.Pt(2, 1),
+		end:   image.Pt(7, 0),
+	}
+	if got := s.text(); got != "привет 世界\nещё" {
+		t.Fatalf("selection: %q", got)
+	}
+	if got := ansi.Strip(s.render()); got != ansi.Strip(strings.Join(s.rows, "\n")) {
+		t.Fatalf("highlight changed visible text: %q", got)
+	}
+	wide := screenSelection{rows: []string{"A界B"}, start: image.Pt(2, 0), end: image.Pt(3, 0)}
+	if got := wide.text(); got != "界B" {
+		t.Fatalf("wide character selection: %q", got)
+	}
+}
+
+func TestWorkspaceSelectionKeepsDraftsAndTaskBases(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, target := filepath.Join(root, "main"), filepath.Join(root, "next branch")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "base"},
+		{"worktree", "add", "-b", "next", target},
+		{"worktree", "add", "--detach", filepath.Join(root, "detached")},
+	} {
+		if _, err := workspace.Git(t.Context(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := storage.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	m := newConversation(t.Context(), workflow.Engine{Dir: root, Store: store}, repo)
+	m.editor.SetValue("main draft")
+	m.task = domain.Task{ID: "main-task", Repo: repo, Revision: "old-base", Worktree: "/task/main"}
+	m.command("/workspace")
+	if len(m.workspaces) != 2 || !strings.Contains(m.workspaceContent(), "Task base: old-base") {
+		t.Fatal(m.workspaceContent())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if !strings.Contains(m.workspaceContent(), target) {
+		t.Fatal(m.workspaceContent())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.project != target || m.task.ID != "" || m.editor.Value() != "" {
+		t.Fatal("worktree selection did not switch project", m.project, m.task.ID, m.editor.Value())
+	}
+	m.editor.SetValue("next draft")
+	m.command("/workspace")
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.project != repo || m.editor.Value() != "main draft" {
+		t.Fatal("worktree switch lost source draft", m.project, m.editor.Value())
 	}
 }
 
@@ -427,5 +527,70 @@ func TestFullHistoryAndMouseScrolling(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlEnd})
 	if !m.conversationFollowing || !strings.Contains(m.history.View(), "New live commentary") {
 		t.Fatal(m.View())
+	}
+}
+
+func TestClearAndResumeTerminalConversation(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.task = domain.Task{ID: "failed-task", State: "failed", Automatic: true}
+	m.editor.SetValue("next request")
+	if cmd := m.start(m.editor.Value(), false); cmd != nil || !strings.Contains(m.notice, "/new") {
+		t.Fatal("failed task accepted a follow-up", m.notice)
+	}
+	if cmd := m.command("/resume"); cmd != nil || !strings.Contains(m.notice, "failed") {
+		t.Fatal("terminal task resume did not explain failure", m.notice)
+	}
+	m.command("/new")
+	if m.task.ID != "" || m.editor.Value() != "next request" {
+		t.Fatal("new conversation lost draft")
+	}
+	m.task = domain.Task{ID: "failed-task", State: "failed"}
+	m.command("/clear")
+	if m.task.ID != "" || m.editor.Value() != "" {
+		t.Fatal("clear did not reset conversation")
+	}
+	m.task = domain.Task{ID: "active", State: "running"}
+	m.updates = &runMailbox{}
+	m.editor.SetValue("draft")
+	m.command("/clear")
+	if m.task.ID != "active" || m.editor.Value() != "draft" {
+		t.Fatal("clear discarded active work")
+	}
+}
+
+func TestSettingsEnumSelection(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.policy = filepath.Join(t.TempDir(), "config.yaml")
+	m.command("/config")
+	for i, field := range m.settings.fields {
+		choices := field.choices()
+		if len(choices) == 0 {
+			continue
+		}
+		m.settings.selected = i
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if !m.settings.editing || !strings.Contains(m.settingsContent(), choices[1]) {
+			t.Fatal("missing enum choices", field.path)
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("invalid")})
+		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		if m.settings.fields[i].value != field.value {
+			t.Fatal("cancel changed enum", field.path)
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m.settings.option = 0
+		m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if m.settings.fields[i].value != choices[1] {
+			t.Fatal("enum choice not applied", field.path)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.settings != nil {
+		t.Fatal(m.settings.error)
+	}
+	cfg, err := readConfig(m.policy)
+	if err != nil || cfg.Execution != domain.ExecutionAuto || cfg.Resources.MaxEffort != "none" || cfg.Routing.Policy != "economy" || cfg.Routing.Classifier.Mode != "off" {
+		t.Fatalf("enum values not saved: %+v %v", cfg, err)
 	}
 }

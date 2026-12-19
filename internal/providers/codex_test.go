@@ -1,7 +1,9 @@
 package providers
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -240,6 +242,62 @@ func TestCodexSandboxKeepsWorkspaceWriteScoped(t *testing.T) {
 			!strings.Contains(profile, "network={enabled=false}") {
 			t.Fatalf("unexpected sandbox for %s: %v", access, args)
 		}
+	}
+}
+
+func TestCodexToolEnvironmentAndScopedTempDirectory(t *testing.T) {
+	t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+	if !slices.Contains(codexPolicy(), "shell_environment_policy.set.PATH="+strconv.Quote(os.Getenv("PATH"))) {
+		t.Fatal("Codex tool PATH is not explicitly forwarded")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-specific temporary directory")
+	}
+	root := t.TempDir()
+	args, cleanup, err := codexTempPolicy(domain.Request{Directory: root, Write: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	dir, err := strconv.Unquote(strings.TrimPrefix(args[1], "shell_environment_policy.set.TMPDIR="))
+	if err != nil || filepath.Dir(dir) != root {
+		t.Fatalf("temporary directory outside task worktree: %q", args)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cache"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("temporary tool files were retained", err)
+	}
+	args, cleanup, err = codexTempPolicy(domain.Request{Directory: root, Write: false})
+	defer cleanup()
+	if err != nil || len(args) != 0 {
+		t.Fatal("read-only role received a writable tool directory", args, err)
+	}
+}
+
+func TestCodexAppServerRejectsPermissionRequests(t *testing.T) {
+	for _, method := range []string{
+		"item/commandExecution/requestApproval",
+		"item/fileChange/requestApproval",
+		"item/permissions/requestApproval",
+		"item/tool/requestUserInput",
+	} {
+		t.Run(method, func(t *testing.T) {
+			var response strings.Builder
+			rpc := codexRPCClient{
+				ctx: t.Context(),
+				scanner: bufio.NewScanner(strings.NewReader(
+					`{"id":42,"method":` + strconv.Quote(method) + `,"params":{}}` + "\n")),
+				encoder: json.NewEncoder(&response),
+			}
+			msg, err := rpc.read()
+			if err != nil || msg.Method != "" || !strings.Contains(response.String(), `"id":42`) ||
+				!strings.Contains(response.String(), `"code":-32601`) {
+				t.Fatal("server-initiated approval request was not rejected", msg, response.String(), err)
+			}
+		})
 	}
 }
 

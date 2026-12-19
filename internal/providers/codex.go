@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -67,6 +68,28 @@ func codexRolePolicy(role string) []string {
 	default:
 		return nil
 	}
+}
+
+// Keep temporary tool files inside the writable task directory. The macOS
+// sandbox deliberately excludes the system temp directories.
+func codexTempPolicy(r domain.Request) ([]string, func(), error) {
+	if runtime.GOOS != "darwin" || !r.Write {
+		return nil, func() {}, nil
+	}
+	if r.Directory == "" {
+		return nil, func() {}, domain.UnavailableError{Reason: "Codex write requires a task worktree"}
+	}
+	root, err := filepath.Abs(r.Directory)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	dir, err := os.MkdirTemp(root, ".kapell-tmp-")
+	if err != nil {
+		return nil, func() {}, domain.UnavailableError{Reason: "Cannot create a temporary directory in the task worktree"}
+	}
+	return []string{"-c", "shell_environment_policy.set.TMPDIR=" + strconv.Quote(dir)}, func() {
+		_ = os.RemoveAll(dir)
+	}, nil
 }
 
 func (a *adapter) codexLogin(ctx context.Context, dir string) error {
@@ -221,6 +244,12 @@ func (a *adapter) codexExec(ctx context.Context, r domain.Request, emit func(dom
 		return domain.Response{}, err
 	}
 	args := append(sandbox, codexPolicy()...)
+	tempPolicy, cleanup, err := codexTempPolicy(r)
+	if err != nil {
+		return domain.Response{}, err
+	}
+	defer cleanup()
+	args = append(args, tempPolicy...)
 	args = append(args, codexRolePolicy(r.Role)...)
 	if r.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(r.Effort))

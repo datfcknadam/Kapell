@@ -828,6 +828,13 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	}
 	if retry >= maxAttempts {
 		t.Message = "retry budget exhausted for " + step.Role
+		for j := len(t.Attempts) - 1; j >= 0; j-- {
+			a := t.Attempts[j]
+			if a.Step == i && a.Failure != "" {
+				t.Message = a.Failure + " · " + t.Message
+				break
+			}
+		}
 		return job, "failed", nil
 	}
 	history, err := e.Store.History(t.ID)
@@ -1174,6 +1181,7 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 		if snap.Fingerprint == a.Before {
 			a.Status = "no_progress"
 			t.Message = "writing stage ended without worktree changes"
+			a.Failure = t.Message
 			e.log(t, t.Message)
 			if step.Role == "fixer" {
 				return "failed", nil

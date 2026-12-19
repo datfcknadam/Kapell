@@ -24,7 +24,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R20.0.4-rc"
+var version = "R20.0.5-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -77,12 +77,20 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 				m.profile = profileLabel(cfg)
 			}
 			m.showRecovery()
+			m.refreshWorkspaces()
+			if len(args) == 0 && !cmd.Flags().Changed("repo") && len(m.workspaces) > 1 {
+				m.openPanel("/workspace")
+			}
 			p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(cmd.InOrStdin()), tea.WithOutput(cmd.OutOrStdout()), tea.WithAltScreen(), tea.WithMouseCellMotion())
 			_, err = p.Run()
 			cancel()
 			m.work.Wait()
-			if m.paletteOpen {
-				m.editor.SetValue(m.paletteDraft)
+			if m.updates != nil {
+				m.updates.mu.Lock()
+				if m.updates.accepted {
+					m.submitted = ""
+				}
+				m.updates.mu.Unlock()
 			}
 			if draftErr := m.saveDraft(); err == nil {
 				err = draftErr
@@ -112,15 +120,17 @@ type runUpdate struct {
 
 // runMailbox retains the latest durable snapshot while coalescing repaints.
 type runMailbox struct {
-	mu    sync.Mutex
-	ready chan struct{}
-	next  runUpdate
+	mu       sync.Mutex
+	accepted bool
+	ready    chan struct{}
+	next     runUpdate
 }
 
 func (b *runMailbox) publish(update runUpdate) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.next.saved = b.next.saved || update.saved
+	b.accepted = b.accepted || update.saved
 	if update.task.ID != "" {
 		b.next.task = update.task
 		b.next.clearText = b.next.clearText || update.clearText
@@ -166,6 +176,11 @@ type conversation struct {
 	project, policy, connection, profile string
 	theme                                conversationTheme
 	settings                             *settingsForm
+	workspaces                           []projectWorktree
+	workspaceChoice                      int
+	workspaceError                       string
+	workspaceStatus                      string
+	selection                            *screenSelection
 	conversationOffset                   int
 	conversationFollowing                bool
 	recoveryChoice, recoveryConfirm      int
@@ -204,6 +219,7 @@ var palette = []struct{ name, explanation string }{
 	{"/help", "Keyboard shortcuts and commands"},
 	{"/config", "Edit configuration for new conversations"},
 	{"/limits", "Edit resource limits for this conversation"},
+	{"/workspace", "Choose the source Git worktree"},
 	{"/new", "Start a new conversation"},
 	{"/sessions", "Open a saved conversation"},
 	{"/tasks", "Open the task list"},
@@ -217,7 +233,7 @@ var palette = []struct{ name, explanation string }{
 	{"/activity", "Inspect recorded operations"},
 	{"/request", "Expand full requests"},
 	{"/editor", "Edit the draft in VISUAL or EDITOR"},
-	{"/clear", "Clear the draft"},
+	{"/clear", "Start a fresh conversation and clear the draft"},
 	{"/exit", "Exit Kapell"},
 }
 
@@ -308,6 +324,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.contentDirty = true
 		}
 	case tea.WindowSizeMsg:
+		m.selection = nil
 		m.width, m.height = msg.Width, msg.Height
 		m.contentDirty = true
 	case draftWritten:
@@ -350,6 +367,10 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.editor.SetValue(safeText(msg.value))
 			m.pasted = true
 		}
+	case clipboardResult:
+		if msg.err != nil {
+			m.notice = "Clipboard unavailable: " + friendly(msg.err.Error())
+		}
 	case runUpdate:
 		m.contentDirty = true
 		if msg.task.ID != "" {
@@ -370,16 +391,12 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.saved && m.submitted != "" {
 			m.notice = ""
-			if m.paletteOpen && m.paletteDraft == m.submitted {
-				m.paletteDraft = ""
-				m.pasted = false
-			} else if m.editor.Value() == m.submitted {
-				m.editor.Reset()
-				m.pasted = false
-			}
 			m.submitted = ""
 		}
 		if msg.done {
+			if m.submitted != "" {
+				m.restoreSubmission()
+			}
 			m.submitted = ""
 			m.updates = nil
 			m.stream = ""
@@ -400,6 +417,9 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmd = waitRun(m.ctx, m.updates)
 	case tea.MouseMsg:
+		if handled, cmd := m.selectScreen(msg); handled {
+			return m, cmd
+		}
 		if m.settings == nil && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) && msg.Action == tea.MouseActionPress {
 			m.history, _ = m.history.Update(msg)
 			if m.panel == "" {
@@ -409,6 +429,13 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		key := msg.String()
+		if m.selection != nil {
+			wasVisible := m.selection.dragging || strings.Join(m.selection.rows, "\n") == m.screen()
+			m.selection = nil
+			if key == "ctrl+c" && wasVisible {
+				return m, nil
+			}
+		}
 		if m.settings != nil && key != "ctrl+c" {
 			return m.finish(m.settingsKey(msg))
 		}
@@ -418,6 +445,12 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.stopRun()
 			break
+		}
+		if m.panel == "/workspace" && !m.paletteOpen && !msg.Paste {
+			switch key {
+			case "up", "down", "enter":
+				return m.finish(m.workspaceKey(key))
+			}
 		}
 		if key == "ctrl+p" && !m.paletteOpen {
 			m.paletteDraft = m.editor.Value()
@@ -591,13 +624,10 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *conversation) finish(cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	m.layout()
-	value := m.editor.Value()
-	if m.paletteOpen {
-		value = m.paletteDraft
-	}
-	if value == "" && !m.paletteOpen {
+	if m.editor.Value() == "" && !m.paletteOpen {
 		m.pasted = false
 	}
+	value := m.draftText()
 	if value != m.draftValue {
 		m.draftValue = value
 		m.draftRevision++
@@ -639,13 +669,25 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 	}
 	if resume && (m.task.ID == "" || m.task.Terminal()) {
 		m.notice = "There is no unfinished task to resume."
+		if m.task.ID != "" && m.task.State != "completed" {
+			m.notice = "Task is " + m.task.State + ". Use /diff to inspect changes or /new to start another conversation."
+		}
 		return nil
 	}
 	if !resume && m.task.ID != "" && !m.task.Terminal() {
 		m.notice = "Use /resume to continue this task or /new to start another."
 		return nil
 	}
-	m.submitted = prompt
+	if !resume && m.task.Automatic && m.task.ID != "" && m.task.State != "completed" {
+		m.notice = "Task is " + m.task.State + ". Use /new to start another conversation with this draft."
+		return nil
+	}
+	if !resume {
+		m.submitted = prompt
+		m.editor.Reset()
+		m.pasted = false
+	}
+	m.contentDirty = true
 	m.changeSummary = ""
 	m.notice = "Understanding request"
 	m.closePanel()
@@ -719,6 +761,7 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 				if err != nil {
 					if persisted, getErr := e.Store.Get(task.ID); getErr == nil {
 						task = persisted
+						saved = saved || len(task.Turns) > before
 					}
 				}
 			} else {
@@ -754,7 +797,10 @@ func (m *conversation) command(name string) tea.Cmd {
 		return m.openSettings(false)
 	case "/limits":
 		return m.openSettings(true)
-	case "/new":
+	case "/workspace":
+		m.refreshWorkspaces()
+		m.openPanel(name)
+	case "/new", "/clear":
 		if m.updates != nil || m.verifying {
 			m.notice = "Stop active work before starting another conversation."
 			break
@@ -763,6 +809,13 @@ func (m *conversation) command(name string) tea.Cmd {
 		m.changeSummary = ""
 		m.conversationFollowing = true
 		m.historyIndex = -1
+		m.historySearch = false
+		m.sessionAttempt, m.sessionStep = 0, 0
+		m.stream, m.submitted = "", ""
+		if name == "/clear" {
+			m.editor.Reset()
+			m.pasted = false
+		}
 	case "/sessions", "/tasks":
 		if m.updates != nil || m.verifying {
 			m.notice = "Wait for active work before switching conversations."
@@ -788,9 +841,6 @@ func (m *conversation) command(name string) tea.Cmd {
 		} else {
 			m.notice = "No active work to stop."
 		}
-	case "/clear":
-		m.editor.Reset()
-		m.pasted = false
 	case "/status":
 		return tea.Batch(m.checkConnection(), m.refreshResources())
 	case "/usage":
@@ -845,11 +895,31 @@ func (m *conversation) writeDraft() tea.Cmd {
 }
 
 func (m *conversation) saveDraft() error {
+	return saveDraft(m.draftPath(), m.draftText())
+}
+
+func (m *conversation) draftText() string {
 	value := m.editor.Value()
 	if m.paletteOpen {
 		value = m.paletteDraft
 	}
-	return saveDraft(m.draftPath(), value)
+	if m.submitted == "" {
+		return value
+	}
+	if value == "" {
+		return m.submitted
+	}
+	return m.submitted + "\n\n" + value
+}
+
+func (m *conversation) restoreSubmission() {
+	value := m.draftText()
+	if m.paletteOpen {
+		m.paletteDraft = value
+	} else {
+		m.editor.SetValue(value)
+	}
+	m.pasted = true
 }
 
 func saveDraft(path, value string) error {
