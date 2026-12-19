@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"strings"
+	"time"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
@@ -11,9 +12,19 @@ import (
 )
 
 type screenSelection struct {
-	rows       []string
-	start, end image.Point
-	dragging   bool
+	rows              []string
+	start, end, mouse image.Point
+	dragging, history bool
+	stripGuide, stale bool
+	scrolling         bool
+}
+
+const historyTop = 3
+
+type selectionScroll struct{ selection *screenSelection }
+
+func nextSelectionScroll(s *screenSelection) tea.Cmd {
+	return tea.Tick(75*time.Millisecond, func(time.Time) tea.Msg { return selectionScroll{s} })
 }
 
 type clipboardResult struct{ err error }
@@ -140,6 +151,12 @@ func (s *screenSelection) text() string {
 	lines := make([]string, 0, last.Y-first.Y+1)
 	for y := first.Y; y <= last.Y; y++ {
 		left, right := s.columns(y, first, last)
+		if s.stripGuide {
+			plain := ansi.Strip(s.rows[y])
+			if plain == "│" || strings.HasPrefix(plain, "│ ") {
+				left = min(right, max(left, 2))
+			}
+		}
 		lines = append(lines, strings.TrimRight(ansi.Strip(ansi.Cut(s.rows[y], left, right)), " "))
 	}
 	return strings.Join(lines, "\n")
@@ -152,24 +169,131 @@ func (s *screenSelection) render() string {
 	first, last := s.limits()
 	lines := append([]string(nil), s.rows...)
 	for y := first.Y; y <= last.Y; y++ {
-		left, right := s.columns(y, first, last)
-		if left >= right {
-			continue
-		}
-		line := lines[y]
-		lines[y] = ansi.Truncate(line, left, "") + "\x1b[7m" +
-			ansi.Strip(ansi.Cut(line, left, right)) + "\x1b[0m" +
-			ansi.TruncateLeft(line, right, "")
+		lines[y] = s.highlight(lines[y], y, first, last)
 	}
 	return strings.Join(lines, "\n")
 }
 
+func (s *screenSelection) highlight(line string, row int, first, last image.Point) string {
+	left, right := s.columns(row, first, last)
+	if left >= right {
+		return line
+	}
+	return ansi.Truncate(line, left, "") + "\x1b[7m" +
+		ansi.Strip(ansi.Cut(line, left, right)) + "\x1b[0m" + ansi.TruncateLeft(line, right, "")
+}
+
+func (m *conversation) historyPoint(s *screenSelection, point image.Point) image.Point {
+	row := m.history.YOffset + max(0, min(m.history.Height-1, point.Y-historyTop))
+	return image.Pt(max(0, point.X), min(len(s.rows)-1, row))
+}
+
+func (m *conversation) renderHistorySelection(screen string, s *screenSelection) string {
+	if s.stale || s.start == s.end {
+		return screen
+	}
+	rows := strings.Split(screen, "\n")
+	first, last := s.limits()
+	for i := 0; i < m.history.Height && historyTop+i < len(rows); i++ {
+		row := m.history.YOffset + i
+		if row >= first.Y && row <= last.Y {
+			rows[historyTop+i] = s.highlight(rows[historyTop+i], row, first, last)
+		}
+	}
+	return strings.Join(rows, "\n")
+}
+
+// Completed selections keep their copied text if live output later changes
+// the same rows. Only the highlight becomes stale.
+func (s *screenSelection) checkHistory(rows []string) {
+	if !s.history || s.stale {
+		return
+	}
+	first, last := s.limits()
+	if last.Y >= len(rows) {
+		s.stale = true
+		return
+	}
+	for row := first.Y; row <= last.Y; row++ {
+		if s.rows[row] != rows[row] {
+			s.stale = true
+			return
+		}
+	}
+}
+
+func (m *conversation) extendHistorySelection() {
+	if s := m.selection; s != nil && s.history && s.dragging {
+		s.end = m.historyPoint(s, s.mouse)
+	}
+}
+
+func (m *conversation) draggingHistory() bool {
+	return m.selection != nil && m.selection.history && m.selection.dragging
+}
+
+func historyScrollKey(key string) bool {
+	switch key {
+	case "pgup", "pgdown", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end":
+		return true
+	}
+	return false
+}
+
+func (m *conversation) scrollSelection(s *screenSelection) tea.Cmd {
+	if s == nil || s != m.selection || !s.dragging || !s.history {
+		return nil
+	}
+	s.scrolling = false
+	offset := m.history.YOffset
+	switch {
+	case s.mouse.Y < historyTop:
+		m.history.ScrollUp(1)
+	case s.mouse.Y >= historyTop+m.history.Height:
+		m.history.ScrollDown(1)
+	default:
+		return nil
+	}
+	m.extendHistorySelection()
+	if m.history.YOffset == offset {
+		return nil
+	}
+	m.conversationFollowing = false
+	s.scrolling = true
+	return nextSelectionScroll(s)
+}
+
+func copySelection(text string) tea.Cmd {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	return func() tea.Msg { return clipboardResult{clipboard.WriteAll(text)} }
+}
+
 func (m *conversation) selectScreen(msg tea.MouseMsg) (bool, tea.Cmd) {
 	if tea.MouseEvent(msg).IsWheel() {
-		m.selection = nil
+		if m.selection != nil && m.selection.history {
+			m.selection.mouse = image.Pt(msg.X, msg.Y)
+		} else {
+			m.selection = nil
+		}
 		return false, nil
 	}
 	if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+		if m.focusedGroup != nil {
+			m.leaveOperationGroups()
+			m.layout()
+		}
+		if m.settings == nil && m.approval == nil && msg.Y >= historyTop && msg.Y < historyTop+m.history.Height && len(m.historyRows) > 0 {
+			s := &screenSelection{rows: m.historyRows, dragging: true, history: true, stripGuide: m.panel == "", mouse: image.Pt(msg.X, msg.Y)}
+			s.start = m.historyPoint(s, s.mouse)
+			s.end = s.start
+			m.selection = s
+			if m.panel == "" {
+				m.conversationFollowing = false
+			}
+			return true, nil
+		}
 		rows := strings.Split(m.screen(), "\n")
 		point := image.Pt(max(0, msg.X), max(0, min(len(rows)-1, msg.Y)))
 		m.selection = &screenSelection{rows: rows, start: point, end: point, dragging: true}
@@ -180,7 +304,12 @@ func (m *conversation) selectScreen(msg tea.MouseMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 	if msg.Action == tea.MouseActionMotion || msg.Action == tea.MouseActionRelease {
-		s.end = image.Pt(max(0, msg.X), max(0, min(len(s.rows)-1, msg.Y)))
+		if s.history {
+			s.mouse = image.Pt(msg.X, msg.Y)
+			m.extendHistorySelection()
+		} else {
+			s.end = image.Pt(max(0, msg.X), max(0, min(len(s.rows)-1, msg.Y)))
+		}
 		if msg.Action == tea.MouseActionRelease {
 			s.dragging = false
 			text := s.text()
@@ -188,7 +317,10 @@ func (m *conversation) selectScreen(msg tea.MouseMsg) (bool, tea.Cmd) {
 				m.selection = nil
 				return true, nil
 			}
-			return true, func() tea.Msg { return clipboardResult{clipboard.WriteAll(text)} }
+			return true, copySelection(text)
+		}
+		if s.history && !s.scrolling {
+			return true, m.scrollSelection(s)
 		}
 	}
 	return true, nil

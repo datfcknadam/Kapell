@@ -1,14 +1,13 @@
 Kapell                                                                                  R22.0.1-rc
 project · economy · auto                                                           Codex connected
 ──────────────────────────────────────────────────────────────────────────────────────────────────
-You
-Fix transaction handling.
+✓ Implementer
+│ Changes
+│ • Fixed rollback
 
-Kapell
-Changes
-• Fixed rollback
+✓ Tester · local
+│ Local checks passed · /checks for details
 
-✓ Local checks passed · /checks for details
 ✓ Execution completed
 Changes
   2 changed files · +20 / -4 lines
@@ -19,6 +18,7 @@ Verification
 Resources
   Tokens ↑ N/A ↓ N/A
 /diff · /checks · /usage · /new
+──────────────────────────────────────────────────────────────────────────────────────────────────
 Completed
 
 ──────────────────────────────────────────────────────────────────────────────────────────────────

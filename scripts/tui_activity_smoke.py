@@ -58,6 +58,8 @@ def fixture():
         if mode == "codex-success" or mode == "codex-retry":
             time.sleep(5)
             emit({"type": "item.completed", "item": {"type": "command_execution", "command": "Inspect fixture worktree"}})
+            emit({"type": "item.started", "item": {"type": "command_execution", "command": "List fixture files"}})
+            emit({"type": "item.completed", "item": {"type": "command_execution", "command": "List fixture files"}})
             emit({"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary", "text": "The fixture is ready for verification."}})
             emit({"type": "item.started", "item": {"type": "file_change", "changes": [{"path": "marker.txt"}]}})
             emit({"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "marker.txt"}]}})

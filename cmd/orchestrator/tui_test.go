@@ -171,7 +171,7 @@ func TestActiveConversationRemainsInteractive(t *testing.T) {
 		Handoff:  domain.Handoff{Objective: request},
 		Attempts: []domain.Attempt{{Provider: "codex", Status: "running", Model: "gpt-6-sol", Started: m.started}},
 	}})
-	if m.editor.Value() != "" || !strings.Contains(m.content(), request) {
+	if m.editor.Value() != "" || m.task.Handoff.Objective != request || strings.Count(ansi.Strip(m.content()), "│ Keep the full request.") != 250 {
 		t.Fatal("submitted request was not moved out of the editor")
 	}
 	m.Update(heartbeat(time.Now()))
@@ -378,6 +378,128 @@ func TestScreenSelectionCopiesPlainUnicodeAndReverseDrag(t *testing.T) {
 	wide := screenSelection{rows: []string{"A界B"}, start: image.Pt(2, 0), end: image.Pt(3, 0)}
 	if got := wide.text(); got != "界B" {
 		t.Fatalf("wide character selection: %q", got)
+	}
+}
+
+func TestHistorySelectionAcrossScrolling(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	var request strings.Builder
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&request, "line %02d 世界\n", i)
+	}
+	m.task = domain.Task{ID: "selection", State: "implementing", Turns: []domain.Turn{{Objective: request.String()}}}
+	m.layout()
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlHome})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: 2, Y: historyTop + 1})
+	s := m.selection
+	if s == nil || !s.history || !s.dragging {
+		t.Fatal("history selection was not started")
+	}
+	// Drag past the lower edge and keep the mouse there to scroll.
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion, X: 40, Y: historyTop + m.history.Height})
+	m.Update(selectionScroll{s})
+	if m.history.YOffset < 2 {
+		t.Fatal("dragging past the viewport did not scroll")
+	}
+	for range 5 {
+		m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress, X: 40, Y: historyTop + m.history.Height - 1})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.selection != s || s.end.Y-s.start.Y < m.history.Height || !strings.Contains(m.View(), "\x1b[7m") {
+		t.Fatal("selection was lost while scrolling")
+	}
+	// Incoming history should not replace the rows under an active drag.
+	m.Update(runUpdate{text: "New live output", at: time.Now()})
+	if m.selection != s || !m.contentDirty || strings.Contains(strings.Join(m.historyRows, "\n"), "New live output") {
+		t.Fatal("live output replaced the selection snapshot")
+	}
+	_, copyCmd := m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: 40, Y: historyTop + m.history.Height - 1})
+	if copyCmd == nil || s.dragging || !strings.HasPrefix(s.text(), "line 00 世界\nline 01 世界") || strings.Contains(s.text(), "│") {
+		t.Fatalf("copy did not retain the selected history: %q", s.text())
+	}
+	if !strings.Contains(strings.Join(m.historyRows, "\n"), "New live output") {
+		t.Fatal("history did not catch up after the drag")
+	}
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress, X: 10, Y: historyTop + 1})
+	if m.selection != s {
+		t.Fatal("scrolling after release cleared selection")
+	}
+	_, copyCmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if copyCmd == nil || m.selection != nil {
+		t.Fatal("Ctrl+C did not copy the history selection")
+	}
+}
+
+func TestOperationGroupsAndStageHeaders(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	planner, implementer := 0, 1
+	longCommand := "rg " + strings.Repeat("long-path/", 14)
+	m.task = domain.Task{
+		ID: "grouped", State: "implementing", Turns: []domain.Turn{{Objective: strings.Repeat("A long request. ", 40)}},
+		Config: domain.Config{Workflow: []domain.Step{{Role: "planner"}, {Role: "implementer"}}},
+		Attempts: []domain.Attempt{
+			{Step: 0, Status: "succeeded", Provider: "chatgpt-plan", Model: "requested", ReportedModel: "planner-model", ReportedEffort: "low", DurationMS: 12000},
+			{Step: 1, Status: "running", Provider: "codex", Model: "implementation-model", Effort: "medium", ToolActive: true, Activity: &domain.ProviderEvent{Operation: "Shell command · Active check"}},
+		},
+		Events: []domain.Event{
+			{Attempt: &planner, Text: "Plan first."},
+			{Attempt: &planner, Message: "chatgpt-plan item.completed · Reading main.go"},
+			{Attempt: &planner, Message: "chatgpt-plan item.started · Shell command · hidden command"},
+			{Attempt: &planner, Message: "chatgpt-plan item.completed · Shell command · hidden command"},
+			{Attempt: &planner, Message: "chatgpt-plan item.completed · File changes · x.go, y.go"},
+			{Attempt: &planner, Text: "Plan complete."},
+			{Attempt: &implementer, Message: "codex item.completed · Shell command · " + longCommand},
+			{Attempt: &implementer, Message: "codex approval requested · Command", Text: "Permission details"},
+			{Attempt: &implementer, Message: "codex item.completed · Reading another.go"},
+			{Attempt: &implementer, Text: "Editing."},
+		},
+	}
+	m.editor.SetValue("next draft")
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	content := ansi.Strip(strings.Join(m.historyRows, "\n"))
+	for _, want := range []string{"✓ Planner · chatgpt-plan · planner-model · low · 12s", "● Implementer · codex · implementation-model · medium", "▸ 1 shell command · 1 read · 1 file change event", "! Permission requested", "Reading another.go", "… Shell command · Active check"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("missing %q in %s", want, content)
+		}
+	}
+	if len(m.operationGroups) != 2 || strings.Contains(content, "hidden command") || strings.Contains(content, longCommand) {
+		t.Fatal("operation groups were not collapsed independently")
+	}
+	for _, line := range m.historyRows {
+		if ansi.StringWidth(line) > historyMaxWidth {
+			t.Fatalf("history line exceeds reading width: %q", line)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlHome})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	first := *m.focusedGroup
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.expandedGroups[first] || !strings.Contains(strings.Join(m.historyRows, "\n"), "hidden command") || m.editor.Value() != "next draft" {
+		t.Fatal("group Enter did not unfold the operations")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	second := *m.focusedGroup
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if first == second || !m.expandedGroups[second] || !m.expandedGroups[first] {
+		t.Fatal("groups could not be opened independently")
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	m.cancel, m.updates = cancel, &runMailbox{}
+	offset := m.history.YOffset
+	m.Update(runUpdate{text: "Live response", at: time.Now()})
+	if m.focusedGroup == nil || *m.focusedGroup != second || m.history.YOffset != offset {
+		t.Fatal("live output moved the focused group")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.focusedGroup != nil || ctx.Err() != nil || m.editor.Value() != "next draft" {
+		t.Fatal("Esc did not return to the composer safely")
+	}
+	m.command("/activity")
+	m.layout()
+	if got := ansi.Strip(m.content()); !strings.Contains(got, longCommand) || !strings.Contains(got, "hidden command") {
+		t.Fatal("full recorded commands are unavailable")
 	}
 }
 

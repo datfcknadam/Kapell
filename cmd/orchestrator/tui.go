@@ -193,6 +193,10 @@ type conversation struct {
 	selection                            *screenSelection
 	conversationOffset                   int
 	conversationFollowing                bool
+	groupTask                            string
+	operationGroups                      []operationGroup
+	expandedGroups                       map[operationGroupID]bool
+	focusedGroup                         *operationGroupID
 	recoveryChoice, recoveryConfirm      int
 	verifying                            bool
 	reviewing                            bool
@@ -203,6 +207,7 @@ type conversation struct {
 	task                                 domain.Task
 	editor                               composer
 	history                              viewport.Model
+	historyRows                          []string
 	width, height                        int
 	notice, panel, details               string
 	paletteDraft                         composerDraft
@@ -406,12 +411,15 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.notice = "Clipboard unavailable: " + friendly(msg.err.Error())
 		}
+	case selectionScroll:
+		return m, m.scrollSelection(msg.selection)
 	case runUpdate:
 		m.contentDirty = true
 		if msg.approval != nil && !msg.done && msg.approval.ctx.Err() == nil {
 			m.approval = newApprovalCard(msg.approval)
 			m.selection = nil
 			m.draftSelected = false
+			m.leaveOperationGroups()
 		}
 		if msg.task.ID != "" {
 			if m.task.ID != msg.task.ID {
@@ -464,6 +472,9 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.draftSelected = false
 		}
 		if handled, cmd := m.selectScreen(msg); handled {
+			if msg.Action == tea.MouseActionRelease {
+				return m.finish(cmd)
+			}
 			return m, cmd
 		}
 		if m.approval != nil && tea.MouseEvent(msg).IsWheel() {
@@ -471,19 +482,32 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.settings == nil && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) && msg.Action == tea.MouseActionPress {
+			wasFocused := m.focusedGroup != nil
+			m.leaveOperationGroups()
 			m.history, _ = m.history.Update(msg)
+			m.extendHistorySelection()
 			if m.panel == "" {
-				m.conversationFollowing = m.history.AtBottom()
+				m.conversationFollowing = m.history.AtBottom() && !m.draggingHistory()
+			}
+			if wasFocused {
+				return m.finish(nil)
 			}
 		}
 		return m, nil
 	case tea.KeyMsg:
 		key := msg.String()
 		if m.selection != nil {
-			wasVisible := m.selection.dragging || strings.Join(m.selection.rows, "\n") == m.screen()
-			m.selection = nil
-			if key == "ctrl+c" && wasVisible {
-				return m, nil
+			if !msg.Paste && key == "ctrl+c" {
+				text := m.selection.text()
+				m.selection = nil
+				return m.finish(copySelection(text))
+			}
+			if !msg.Paste && key == "esc" {
+				m.selection = nil
+				return m.finish(nil)
+			}
+			if !m.selection.history || !historyScrollKey(key) {
+				m.selection = nil
 			}
 		}
 		if m.approval != nil {
@@ -497,6 +521,9 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.settings != nil && key != "ctrl+c" {
 			return m.finish(m.settingsKey(msg))
+		}
+		if m.operationGroupKey(msg) {
+			return m.finish(nil)
 		}
 		if !msg.Paste && key == "ctrl+v" {
 			return m, pasteFromClipboard
@@ -549,7 +576,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.menuClosed = true
 			break
 		}
-		if key == "pgup" || key == "pgdown" || key == "ctrl+up" || key == "ctrl+down" || key == "ctrl+home" || key == "ctrl+end" {
+		if historyScrollKey(key) {
 			switch key {
 			case "ctrl+up":
 				m.history.ScrollUp(1)
@@ -563,8 +590,9 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.history, _ = m.history.Update(msg)
 			}
 			if m.panel == "" {
-				m.conversationFollowing = m.history.AtBottom()
+				m.conversationFollowing = m.history.AtBottom() && !m.draggingHistory()
 			}
+			m.extendHistorySelection()
 			return m, nil
 		}
 		if m.panel == "/recovery" && !m.paletteOpen && !msg.Paste && len(m.matches()) == 0 {

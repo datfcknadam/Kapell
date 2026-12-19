@@ -25,6 +25,8 @@ func profileLabel(cfg domain.Config) string {
 }
 
 func (m *conversation) openPanel(name string) {
+	m.leaveOperationGroups()
+	m.selection = nil
 	m.draftSelected = false
 	if m.panel == "" {
 		m.conversationOffset = m.history.YOffset
@@ -106,11 +108,29 @@ func (m *conversation) layout() {
 	}
 	// Header, activity, composer and footer use the same row count here and in View.
 	offset := m.history.YOffset
+	oldGroupRow := m.focusedGroupRow()
 	m.history.Width = width
 	m.history.Height = max(1, m.height-1-height-len(m.paletteLines(width))-len(m.chrome(width)))
-	if m.contentDirty {
-		m.history.SetContent(ansi.Wrap(strings.TrimRight(m.content(), "\n"), width, ""))
+	if m.contentDirty && !m.draggingHistory() {
+		content := ansi.Wrap(strings.TrimRight(m.content(), "\n"), width, "")
+		m.historyRows = strings.Split(content, "\n")
+		m.history.SetContent(content)
+		if m.selection != nil {
+			m.selection.checkHistory(m.historyRows)
+		}
 		m.contentDirty = false
+	}
+	if m.panel == "" && m.focusedGroup != nil {
+		if row := m.focusedGroupRow(); row >= 0 {
+			if oldGroupRow >= 0 {
+				offset += row - oldGroupRow
+			}
+			// Keep the preceding context visible when bringing a group into
+			// view, so a group just below its stage header keeps that header.
+			m.history.SetYOffset(max(row-m.history.Height+1, min(offset, max(0, row-1))))
+			return
+		}
+		m.focusedGroup = nil
 	}
 	if m.panel == "" && m.conversationFollowing {
 		m.history.GotoBottom()
@@ -187,6 +207,15 @@ func (m *conversation) chrome(width int) []string {
 	if m.updates != nil {
 		footer = "Enter waits for current task · Ctrl+A all · Ctrl+U clear · Ctrl+C interrupt"
 	}
+	if len(m.operationGroups) > 0 && m.panel == "" && !m.paletteOpen && !m.historySearch {
+		footer = "Enter send · Ctrl+G operations · Ctrl+A select all · / commands"
+		if m.task.ID != "" && m.task.Terminal() && m.task.State != "completed" {
+			footer = "Enter new conversation · Ctrl+G operations · Ctrl+A select all"
+		}
+		if m.updates != nil {
+			footer = "Enter waits for current task · Ctrl+G operations · Ctrl+C interrupt"
+		}
+	}
 	if m.panel == "/recovery" {
 		footer = "↑↓ Navigate · Enter select · Esc history · /limits edit task limits"
 	}
@@ -213,6 +242,12 @@ func (m *conversation) chrome(width int) []string {
 	}
 	if !m.history.AtBottom() && m.panel == "" {
 		footer = fmt.Sprintf("History %d%% · Wheel / PgDn newer · Ctrl+End latest", int(m.history.ScrollPercent()*100))
+		if len(m.operationGroups) > 0 && !m.paletteOpen {
+			footer = fmt.Sprintf("History %d%% · Ctrl+G operations · Ctrl+End latest", int(m.history.ScrollPercent()*100))
+		}
+	}
+	if m.focusedGroup != nil && m.panel == "" {
+		footer = "Operations · ↑↓ select · Enter expand/collapse · Esc input"
 	}
 	if m.draftSelected && m.panel == "" && !m.paletteOpen {
 		footer = "Draft selected · Backspace/Delete clear · Ctrl+C copy · Esc deselect"
@@ -227,17 +262,22 @@ func (m *conversation) chrome(width int) []string {
 	if strings.Contains(resources, " WARN") || strings.Contains(resources, " LOW") {
 		resourceStyle = t.warning
 	}
-	return []string{title, subtitle, divider, style.Bold(true).Render(line(activity)), t.muted.Render(line(detail)), divider,
+	return []string{title, subtitle, divider, divider, style.Bold(true).Render(line(activity)), t.muted.Render(line(detail)), divider,
 		t.muted.Render(line(footer)), divider, resourceStyle.Render(line(resources)), t.muted.Render(line(m.budgetBar() + " · " + m.tokenBar()))}
 }
 
 func (m *conversation) View() string {
-	if m.selection != nil && m.selection.dragging {
+	if m.selection != nil && m.selection.dragging && !m.selection.history {
 		return m.selection.render()
 	}
 	screen := m.screen()
-	if s := m.selection; s != nil && screen == strings.Join(s.rows, "\n") {
-		return s.render()
+	if s := m.selection; s != nil {
+		if s.history {
+			return m.renderHistorySelection(screen, s)
+		}
+		if screen == strings.Join(s.rows, "\n") {
+			return s.render()
+		}
 	}
 	return screen
 }
@@ -245,13 +285,17 @@ func (m *conversation) View() string {
 func (m *conversation) screen() string {
 	width := max(4, m.width-2)
 	fixed := m.chrome(width)
-	rows := append([]string{}, fixed[:3]...)
+	rows := append([]string{}, fixed[:historyTop]...)
 	rows = append(rows, m.history.View())
-	rows = append(rows, fixed[3:6]...)
+	rows = append(rows, fixed[3:7]...)
 	if m.approval != nil {
 		rows = append(rows, m.approvalView(width))
 	} else if m.settings == nil {
-		view := m.editor.View()
+		editor := m.editor
+		if m.focusedGroup != nil {
+			editor.Blur()
+		}
+		view := editor.View()
 		if m.draftSelected {
 			selected := strings.Split(ansi.Strip(view), "\n")
 			for i, line := range selected {
@@ -262,7 +306,7 @@ func (m *conversation) screen() string {
 		rows = append(rows, view)
 	}
 	rows = append(rows, m.paletteLines(width)...)
-	rows = append(rows, fixed[6:]...)
+	rows = append(rows, fixed[7:]...)
 	return strings.Join(rows, "\n")
 }
 
@@ -286,7 +330,7 @@ func (m *conversation) content() string {
 	}
 	switch m.panel {
 	case "/help":
-		fmt.Fprintln(&b, "Enter send (new conversation after failure or cancellation) · Ctrl+J / Alt+Enter newline\nLarge pastes appear as [N chars] · Backspace/Delete removes an entire paste\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
+		fmt.Fprintln(&b, "Enter send (new conversation after failure or cancellation) · Ctrl+J / Alt+Enter newline\nLarge pastes appear as [N chars] · Backspace/Delete removes an entire paste\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nCtrl+G operation groups · ↑/↓ select · Enter expand/collapse · Esc input\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
 		for _, c := range palette {
 			fmt.Fprintf(&b, "%s  %s\n", c.name, c.explanation)
 		}
@@ -345,51 +389,7 @@ func (m *conversation) content() string {
 			}
 		}
 	default:
-		if t.ID == "" {
-			if m.submitted != "" {
-				fmt.Fprintln(&b, m.theme.heading.Render("You"))
-				fmt.Fprintln(&b, safeText(m.submitted))
-				fmt.Fprintln(&b, m.theme.muted.Render("Submitting request…"))
-				return b.String()
-			}
-			if m.notice != "" && m.updates == nil {
-				return m.theme.failure.Render("! Request not submitted") + "\n" + safeText(m.notice) + "\n\nYour draft is available below."
-			}
-			return m.theme.heading.Render("Start a conversation") + "\n\nAsk about the project or describe a change.\nUse /sessions to open previous work."
-		}
-		turns := t.Turns
-		if len(turns) == 0 {
-			turns = []domain.Turn{{Objective: t.Handoff.Objective}}
-		}
-		for i, turn := range turns {
-			fmt.Fprintln(&b, m.theme.heading.Render("You"))
-			fmt.Fprintln(&b, safeText(turn.Objective))
-			fmt.Fprintln(&b)
-			end := len(t.Config.Workflow)
-			if i+1 < len(turns) {
-				end = min(end, turns[i+1].Start)
-			}
-			for step := max(0, turn.Start); step < end; step++ {
-				m.writeStage(&b, t, step, turn)
-			}
-		}
-		if m.stream != "" {
-			fmt.Fprintln(&b, m.theme.heading.Render("Kapell"), m.theme.muted.Render("· responding"))
-			fmt.Fprintln(&b, m.markdown(m.stream))
-		}
-		if t.Terminal() {
-			fmt.Fprintln(&b, m.completionSummary())
-		} else if t.ID != "" {
-			fmt.Fprintln(&b, m.theme.muted.Render(routeSummary(t)))
-			if t.Message != "" && !m.hasInterruptedWrite() {
-				fmt.Fprintln(&b, m.theme.warning.Render(friendly(t.Message)))
-			}
-		}
-		if m.submitted != "" {
-			fmt.Fprintln(&b, m.theme.heading.Render("You"))
-			fmt.Fprintln(&b, safeText(m.submitted))
-			fmt.Fprintln(&b, m.theme.muted.Render("Submitting request…"))
-		}
+		return m.conversationContent()
 	}
 	return b.String()
 }
@@ -426,16 +426,13 @@ func (m *conversation) liveActivity() (string, string) {
 	}
 	now := maxTime(m.now, m.started)
 	at := m.started
-	state, operation := "Working", "Waiting for runtime"
+	state, operation := "● Working", "Waiting for runtime"
 	if a := m.currentAttempt(); a != nil && a.Status == "running" {
+		if a.Step >= 0 && a.Step < len(m.task.Config.Workflow) {
+			state += " · " + roleLabel(m.task.Config.Workflow[a.Step].Role)
+		}
 		state += " · " + a.Provider
-		model, effort := a.ReportedModel, a.ReportedEffort
-		if model == "" {
-			model = a.Model
-		}
-		if effort == "" {
-			effort = a.Effort
-		}
+		model, effort := attemptModel(*a)
 		if model != "" && m.width >= 100 {
 			state += " · " + strings.TrimSpace(model+" "+effort)
 		}
@@ -460,9 +457,9 @@ func (m *conversation) liveActivity() (string, string) {
 	age := max(0, now.Sub(maxTime(at, m.lastText)))
 	if age >= m.quietAfter {
 		if a := m.currentAttempt(); a != nil && a.Status == "running" && a.ToolActive {
-			operation += " · No recent activity"
+			operation = "No recent activity · " + operation
 		} else {
-			operation = "Waiting for provider response · No recent activity"
+			operation = "No recent activity · Waiting for provider response"
 		}
 	}
 	if m.cancelling {

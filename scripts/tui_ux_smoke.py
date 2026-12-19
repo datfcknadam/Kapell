@@ -204,7 +204,13 @@ class Terminal:
         self.expect("Tokens ↑")
         self.pump(.15)
         frame = self.screen()
+        # A late resize redraw can arrive in more than one PTY read.
+        deadline = time.monotonic() + 3
+        while (needle not in frame.text() or "Tokens ↑" not in frame.text()) and time.monotonic() < deadline:
+            self.pump(.15)
+            frame = self.screen()
         assert needle in frame.text(), frame.text()
+        assert "Tokens ↑" in frame.text(), frame.text()
         assert "[38;" not in frame.text() and "[0m" not in frame.text(), frame.text()
         path = directory/name
         frame.save(path)
@@ -324,6 +330,18 @@ def run(binary, output):
             assert task["turns"][0]["objective"]==request
             assert any(event.get("text") == "The fixture is ready for verification." for event in task["events"])
             assert any("Inspect fixture worktree" in event["message"] for event in task["events"])
+            term.send("\x07")
+            term.expect("▸ 2 shell commands")
+            term.expect("Operations ·")
+            term.snapshot(output,"06a-operations-collapsed","▸ 2 shell commands")
+            term.send("\r")
+            term.expect("▾ 2 shell commands")
+            term.expect("List fixture files")
+            term.snapshot(output,"06b-operations-expanded","List fixture files")
+            term.send("\r")
+            term.expect("▸ 2 shell commands")
+            term.send("\x1b\x1b[1;5F")
+            term.expect("Execution completed")
             for cols,rows in ((80,24),(100,30),(120,40),(160,50),(200,60)):
                 term.resize(cols,rows)
                 term.snapshot(output,f"size-{cols}x{rows}","Describe your next task")
@@ -509,6 +527,26 @@ checks:
                 task=saved_task(state)
                 assert Path(task["repo"])==branch.resolve()
                 assert task["revision"]==subprocess.check_output(["git","-C",str(branch),"rev-parse","HEAD"],text=True).strip()
+                term.send("\x1b[1;5H")
+                term.expect("Create marker.txt containing KAPELL_SMOKE_OK.")
+                frame=term.screen().text().splitlines()
+                first=request.splitlines()[0]
+                row=next(i for i,s in enumerate(frame) if first in s)
+                col=frame[row].index(first)+1
+                term.send(f"\x1b[<0;{col};{row+1}M")
+                term.send("\x1b[<65;40;12M"*20)
+                term.expect("End of request.")
+                frame=term.screen().text().splitlines()
+                last=request.splitlines()[-1]
+                row=next(i for i,s in enumerate(frame) if last in s)
+                col=frame[row].index(last)+len(last)
+                term.send(f"\x1b[<32;{col};{row+1}M\x1b[<0;{col};{row+1}m")
+                deadline=time.monotonic()+3
+                while copied.read_text()!=request and time.monotonic()<deadline:
+                    term.pump()
+                assert copied.read_text()==request, f"scroll selection changed text: {copied.read_text()[:100]!r}"
+                print("Mouse selection across history pages passed",flush=True)
+                term.send("\x1b")
             finally:
                 term.close()
     print("PTY settings, task limits, mouse and keyboard history, preserved agent messages, completion, recovery, cancellation, rejected draft, monochrome and five layouts passed")

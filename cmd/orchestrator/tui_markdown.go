@@ -110,7 +110,7 @@ func (m *conversation) markdownTable(table [][]string) []string {
 		total += width
 	}
 	// A wide table retains full values in labeled, stacked rows.
-	if total > max(4, m.width-2) {
+	if total > m.historyTextWidth()-2 {
 		var lines []string
 		for _, row := range table[1:] {
 			for i, cell := range row {
