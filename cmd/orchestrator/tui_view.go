@@ -83,7 +83,7 @@ func (m *conversation) layout() {
 	}
 	editorLimit := min(8, max(1, m.height/4))
 	rows := 0
-	for _, line := range strings.Split(m.editor.Value(), "\n") {
+	for _, line := range strings.Split(m.editor.Model.Value(), "\n") {
 		rows += max(1, (ansi.StringWidth(line)+max(1, width-3)-1)/max(1, width-3))
 		if rows >= editorLimit {
 			break
@@ -286,7 +286,7 @@ func (m *conversation) content() string {
 	}
 	switch m.panel {
 	case "/help":
-		fmt.Fprintln(&b, "Enter send (new conversation after failure or cancellation) · Ctrl+J / Alt+Enter newline\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
+		fmt.Fprintln(&b, "Enter send (new conversation after failure or cancellation) · Ctrl+J / Alt+Enter newline\nLarge pastes appear as [N chars] · Backspace/Delete removes an entire paste\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
 		for _, c := range palette {
 			fmt.Fprintf(&b, "%s  %s\n", c.name, c.explanation)
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -27,12 +29,16 @@ func TestConversationPasteAndPalette(t *testing.T) {
 	if m.editor.Value() != request || len(m.matches()) != 0 || m.updates != nil {
 		t.Fatal("paste changed or executed the prompt")
 	}
+	marker := fmt.Sprintf("[%d chars]", utf8.RuneCountInString(request))
+	if m.editor.Model.Value() != marker || !strings.Contains(m.View(), marker) {
+		t.Fatal("large paste was not compacted")
+	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	if len(m.matches()) == 0 {
 		t.Fatal("palette unavailable with an existing draft")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.editor.Value() != request {
+	if m.editor.Value() != request || m.editor.Model.Value() != marker {
 		t.Fatal("palette lost the draft")
 	}
 	if err := m.saveDraft(); err != nil {
@@ -42,6 +48,46 @@ func TestConversationPasteAndPalette(t *testing.T) {
 	m.loadDraft()
 	if m.editor.Value() != request {
 		t.Fatal("draft recovery changed the prompt")
+	}
+}
+
+func TestCompactPasteEditing(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	paste := strings.Repeat("日本語🚀\t\n", 200)
+	marker := fmt.Sprintf("[%d chars]", utf8.RuneCountInString(paste))
+	key := func(k tea.KeyType) { m.Update(tea.KeyMsg{Type: k}) }
+	insert := func(value string, paste bool) {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value), Paste: paste})
+	}
+	insert(marker+" before ", false)
+	insert(paste, true)
+	insert(paste, true)
+	insert(" after", false)
+	if got := m.editor.Value(); got != marker+" before "+paste+paste+" after" {
+		t.Fatalf("expanded draft differs: %q", got)
+	}
+	for range len(" after") {
+		key(tea.KeyLeft)
+	}
+	key(tea.KeyLeft) // Jump from the end of the second paste to its start.
+	key(tea.KeyDelete)
+	if got := m.editor.Value(); got != marker+" before "+paste+" after" {
+		t.Fatal("Delete did not remove exactly one paste")
+	}
+	key(tea.KeyBackspace)
+	if got := m.editor.Value(); got != marker+" before  after" || len(m.editor.blocks) != 0 {
+		t.Fatal("Backspace did not remove the adjacent paste")
+	}
+	key(tea.KeyHome)
+	key(tea.KeyDelete)
+	if got := m.editor.Value(); got != marker[1:]+" before  after" {
+		t.Fatal("literal marker was treated as a paste")
+	}
+	key(tea.KeyEnd)
+	insert(paste, true)
+	key(tea.KeyCtrlW)
+	if got := m.editor.Value(); got != marker[1:]+" before  after" {
+		t.Fatal("word deletion left part of a paste")
 	}
 }
 
@@ -223,10 +269,12 @@ func TestSubmitImmediatelyAndRestoreRejectedRequest(t *testing.T) {
 	m := newConversation(t.Context(), workflow.Engine{Dir: t.TempDir()}, "/project")
 	m.policy = filepath.Join(t.TempDir(), "missing.yaml")
 	m.explicit = true
-	m.editor.SetValue("First request")
+	request := "First request\n" + strings.Repeat("details\n", 200)
+	marker := fmt.Sprintf("[%d chars]", utf8.RuneCountInString(request))
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(request)})
 	_, wait := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.editor.Value() != "" || !strings.Contains(m.content(), "First request") ||
-		!strings.Contains(m.content(), "Submitting request") || m.draftText() != "First request" {
+		!strings.Contains(m.content(), "Submitting request") || m.draftText() != request {
 		t.Fatal("request did not move to history immediately", m.View())
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Next draft")})
@@ -236,7 +284,7 @@ func TestSubmitImmediatelyAndRestoreRejectedRequest(t *testing.T) {
 		t.Fatal("expected a rejected request", update)
 	}
 	m.Update(update)
-	if m.editor.Value() != "First request\n\nNext draft" || m.submitted != "" {
+	if m.editor.Value() != request+"\n\nNext draft" || m.editor.Model.Value() != marker+"\n\nNext draft" || m.submitted != "" {
 		t.Fatal("rejected request or next draft lost", m.editor.Value())
 	}
 }

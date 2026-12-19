@@ -295,7 +295,7 @@ def run(binary, output):
             assert "max_seconds: 1800" in config.read_text()
             request="Create marker.txt containing KAPELL_SMOKE_OK.\n"+"Keep the edit isolated.\n"*70+"End of request."
             term.paste(request)
-            term.expect("End of request.")
+            term.expect(f"[{len(request)} chars]")
             term.send("\r")
             term.expect("Shell command")
             term.snapshot(output,"04-active-long-request","End of request.")
@@ -419,7 +419,7 @@ checks:
             term.expect("Execution failed")
             failed_id=saved_task(state)["id"]
             term.paste(long_draft)
-            term.expect("draft-end-marker")
+            term.expect(f"[{len(long_draft)} chars]")
         finally:
             term.close()
         draft_path=next((state/"drafts").glob("*.txt"))
@@ -441,7 +441,7 @@ checks:
         try:
             term.expect("Describe your next task")
             term.paste(long_draft)
-            term.expect("draft-end-marker")
+            term.expect(f"[{len(long_draft)} chars]")
             term.send("\x15")
             print(f"Ctrl+U cleared multiline draft in {term.expect('Describe your next task'):.1f} ms",flush=True)
             term.paste("Run configured checks")
@@ -500,7 +500,7 @@ checks:
                 assert copied.read_text()==phrase, "mouse selection did not copy visible text"
                 request="Create marker.txt containing KAPELL_SMOKE_OK.\n"+"Keep the edit isolated.\n"*70+"End of request."
                 term.paste(request)
-                term.expect("End of request.")
+                term.expect(f"[{len(request)} chars]")
                 term.send("\r")
                 latency=term.expect("Submitting request…",timeout=1)
                 term.expect("Describe your next task…",timeout=1)

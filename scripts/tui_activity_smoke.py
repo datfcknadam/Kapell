@@ -136,7 +136,7 @@ checks:
             expect(b"Enter send")
             request = b"Create marker.txt containing KAPELL_SMOKE_OK.\n" + b"Keep the edit isolated.\n" * 70 + b"End of request."
             send(b"\x1b[200~" + request + b"\x1b[201~")
-            expect(b"End of request.")
+            expect(f"[{len(request.decode())} chars]".encode())
             send(b"\r")
             expect(b"Enter waits for current task")
             expect(b"Shell command")

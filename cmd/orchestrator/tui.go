@@ -174,6 +174,7 @@ type editorResult struct {
 
 type conversation struct {
 	submitted                            string
+	submittedDraft                       composerDraft
 	stream                               string
 	draftRevision, draftPersisted        uint64
 	draftValue                           string
@@ -200,11 +201,11 @@ type conversation struct {
 	reviewTurn                           int
 	explicit                             bool
 	task                                 domain.Task
-	editor                               textarea.Model
+	editor                               composer
 	history                              viewport.Model
 	width, height                        int
 	notice, panel, details               string
-	paletteDraft                         string
+	paletteDraft                         composerDraft
 	paletteOpen                          bool
 	sessions                             []domain.Task
 	cursor, choice, historyIndex         int
@@ -264,7 +265,7 @@ func newConversation(ctx context.Context, e workflow.Engine, project string) *co
 	theme := tuiTheme()
 	theme.styleEditor(&a)
 	a.Focus()
-	return &conversation{ctx: ctx, engine: e, project: project, editor: a, history: viewport.New(78, 15),
+	return &conversation{ctx: ctx, engine: e, project: project, editor: composer{Model: a}, history: viewport.New(78, 15),
 		theme: theme, conversationFollowing: true, recoveryConfirm: -1, width: 80, height: 24, connection: "Checking ChatGPT", profile: "Auto", historyIndex: -1, quietAfter: 30 * time.Second, contentDirty: true, quotaWarning: 50, quotaLow: 20}
 }
 
@@ -431,6 +432,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.saved && m.submitted != "" {
 			m.notice = ""
 			m.submitted = ""
+			m.submittedDraft = composerDraft{}
 		}
 		if msg.done {
 			m.approval = nil
@@ -438,6 +440,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.restoreSubmission()
 			}
 			m.submitted = ""
+			m.submittedDraft = composerDraft{}
 			m.updates = nil
 			m.stream = ""
 			m.cancel(nil)
@@ -495,6 +498,9 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.settings != nil && key != "ctrl+c" {
 			return m.finish(m.settingsKey(msg))
 		}
+		if !msg.Paste && key == "ctrl+v" {
+			return m, pasteFromClipboard
+		}
 		if handled, cmd := m.draftEditKey(msg); handled {
 			return m.finish(cmd)
 		}
@@ -512,7 +518,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if key == "ctrl+p" && !m.paletteOpen {
-			m.paletteDraft = m.editor.Value()
+			m.paletteDraft = m.editor.snapshot()
 			m.paletteOpen = true
 			m.editor.SetValue("/")
 			m.choice = 0
@@ -531,7 +537,8 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.contentDirty = true
 			if m.paletteOpen {
-				m.editor.SetValue(m.paletteDraft)
+				m.editor.restore(m.paletteDraft)
+				m.paletteDraft = composerDraft{}
 				m.paletteOpen = false
 				m.menuClosed = true
 				return m.finish(nil)
@@ -629,7 +636,8 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				command := palette[matches[m.choice]].name
 				m.editor.Reset()
 				if m.paletteOpen {
-					m.editor.SetValue(m.paletteDraft)
+					m.editor.restore(m.paletteDraft)
+					m.paletteDraft = composerDraft{}
 					m.paletteOpen = false
 				}
 				return m.finish(m.command(command))
@@ -661,14 +669,15 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.menuClosed = false
 		m.choice = 0
 		if msg.Paste {
-			if m.editor.LineCount()+strings.Count(string(msg.Runes), "\n") > 10000 {
+			if 1+strings.Count(m.editor.Value(), "\n")+strings.Count(string(msg.Runes), "\n") > 10000 {
 				m.notice = "Paste exceeds the editor limit of 10,000 lines. Existing draft preserved."
 				break
 			}
 			m.pasted = true
-			msg.Runes = []rune(safeText(string(msg.Runes)))
 		}
-		if key == "alt+enter" || key == "ctrl+j" {
+		if msg.Paste {
+			m.editor.paste(safeText(string(msg.Runes)))
+		} else if key == "alt+enter" || key == "ctrl+j" {
 			m.editor.InsertString("\n")
 		} else {
 			m.editor, cmd = m.editor.Update(msg)
@@ -748,6 +757,7 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 	newAfterFailure := !resume && m.task.ID != "" && m.task.Terminal() && m.task.State != "completed"
 	if !resume {
 		m.submitted = prompt
+		m.submittedDraft = m.editor.snapshot()
 		m.editor.Reset()
 		m.pasted = false
 		m.draftSelected = false
@@ -894,6 +904,7 @@ func (m *conversation) command(name string) tea.Cmd {
 		m.historySearch = false
 		m.sessionAttempt, m.sessionStep = 0, 0
 		m.stream, m.submitted = "", ""
+		m.submittedDraft = composerDraft{}
 		if name == "/clear" {
 			m.clearComposer()
 		}
@@ -997,7 +1008,7 @@ func (m *conversation) saveDraft() error {
 func (m *conversation) draftText() string {
 	value := m.editor.Value()
 	if m.paletteOpen {
-		value = m.paletteDraft
+		value = m.paletteDraft.Value()
 	}
 	if m.submitted == "" {
 		return value
@@ -1009,11 +1020,27 @@ func (m *conversation) draftText() string {
 }
 
 func (m *conversation) restoreSubmission() {
-	value := m.draftText()
+	previous := m.submittedDraft
+	if previous.Value() != m.submitted {
+		previous = composerDraft{display: m.submitted}
+	}
+	next := m.editor.snapshot()
 	if m.paletteOpen {
-		m.paletteDraft = value
+		next = m.paletteDraft
+	}
+	if next.display != "" {
+		offset := len([]rune(previous.display)) + 2
+		previous.display += "\n\n" + next.display
+		for _, block := range next.blocks {
+			block.start += offset
+			block.end += offset
+			previous.blocks = append(previous.blocks, block)
+		}
+	}
+	if m.paletteOpen {
+		m.paletteDraft = previous
 	} else {
-		m.editor.SetValue(value)
+		m.editor.restore(previous)
 	}
 	m.pasted = true
 	m.draftSelected = false

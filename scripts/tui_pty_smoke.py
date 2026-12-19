@@ -38,8 +38,17 @@ with tempfile.TemporaryDirectory(prefix="kapell-tui-") as state:
         print(f"First composer frame: {(time.monotonic() - started)*1000:.0f} ms")
         for columns, rows in [(100, 30), (120, 40), (160, 50), (80, 24)]:
             resize(columns, rows)
-        os.write(fd, b"\x1b[200~/exit\n" + "Unicode: тест\n".encode() + b"\n" * 2048 + b"paste-end-marker\x1b[201~")
-        wait_for(b"paste-end-marker")
+        paste = "/exit\nUnicode: тест\n" + "\n" * 2048 + "paste-end-marker"
+        marker = f"[{len(paste)} chars]".encode()
+        os.write(fd, b"\x1b[200~" + paste.encode() + b"\x1b[201~")
+        wait_for(marker)
+        previous = len(capture)
+        second_paste = "x" * 1200
+        os.write(fd, b" \x1b[200~" + second_paste.encode() + b"\x1b[201~")
+        wait_for(f"[{len(second_paste)} chars]".encode(), previous)
+        previous = len(capture)
+        os.write(fd, b"\x7fafter-delete")
+        wait_for(b"after-delete", previous)
         previous = len(capture)
         os.write(fd, b"\x10")
         wait_for(b"Keyboard shortcuts", previous)
@@ -60,8 +69,8 @@ with tempfile.TemporaryDirectory(prefix="kapell-tui-") as state:
         assert code == 0 and b"\x1b[?1049l" in capture
         drafts = list(Path(state).glob("drafts/*.txt"))
         assert len(drafts) == 1
-        assert drafts[0].read_text() == "/exit\nUnicode: тест\n" + "\n" * 2048 + "paste-end-marker"
-        print("Bracketed paste, Unicode, command palette, draft recovery and terminal restoration passed")
+        assert drafts[0].read_text() == paste + " after-delete"
+        print("Compact bracketed paste, atomic deletion, Unicode, command palette, draft recovery and terminal restoration passed")
     finally:
         try:
             os.kill(pid, signal.SIGTERM)

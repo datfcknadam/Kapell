@@ -18,6 +18,14 @@ type screenSelection struct {
 
 type clipboardResult struct{ err error }
 
+func pasteFromClipboard() tea.Msg {
+	value, err := clipboard.ReadAll()
+	if err != nil {
+		return clipboardResult{err}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(value)}
+}
+
 func (m *conversation) clearComposer() {
 	m.editor.Reset()
 	m.draftSelected = false
