@@ -41,7 +41,6 @@ type repository struct {
 	dir     string
 	root    *os.Root
 	files   []string
-	cache   workspace.SnippetCache
 	tracked int
 	ranked  []string
 	symbols map[string][]goSymbol
@@ -57,7 +56,7 @@ func openRepository(ctx context.Context, dir string, modified []string) (*reposi
 	if err != nil {
 		return nil, err
 	}
-	r := &repository{dir: dir, root: root, cache: workspace.SnippetCache{}, allowed: map[string]bool{}}
+	r := &repository{dir: dir, root: root, allowed: map[string]bool{}}
 	for _, name := range append(strings.Split(out, "\x00"), modified...) {
 		if safePath(name) && r.regular(name, false) == nil {
 			r.files = append(r.files, name)
@@ -205,7 +204,7 @@ func goSymbols(name, source string) ([]goSymbol, string) {
 
 func (r *repository) search(ctx context.Context, query string) []string {
 	defer benchtrace.Start("find_files")()
-	out, err := workspace.Git(ctx, r.dir, "grep", "--cached", "-z", "-l", "-i", "-F", "-e", query, "--")
+	out, err := workspace.Git(ctx, r.dir, "grep", "--untracked", "--exclude-standard", "-I", "--no-textconv", "-z", "-l", "-i", "-F", "-e", query, "--")
 	var matches []string
 	if err == nil {
 		for _, name := range strings.Split(out, "\x00") {
@@ -224,7 +223,7 @@ type fragment struct {
 	signature                   bool
 }
 
-func (r *repository) initial(ctx context.Context, objective, revision string, snap workspace.Snapshot) []fragment {
+func (r *repository) initial(ctx context.Context, objective string, snap workspace.Snapshot) []fragment {
 	var fragments []fragment
 
 	var terms []string
@@ -339,12 +338,15 @@ func (r *repository) initial(ctx context.Context, objective, revision string, sn
 			fragments = append(fragments, fragment{path: name, text: workspace.Limit(text, 1800), fingerprint: digest(text)})
 		}
 	}
-	endRead := benchtrace.Start("read_cached_snippets")
-	snippets := r.cache.ContextSnippets(ctx, r.dir, objective, revision, snap, ranked, nil, 1600, false)
+	endRead := benchtrace.Start("read_context_snippets")
+	selection, err := workspace.SelectContext(ctx, r.dir, workspace.ContextQuery{Objective: objective, Changed: snap.Files, Bytes: 1600, MaxFiles: 24})
 	endRead()
-	for _, name := range ranked {
-		if s, ok := snippets[name]; ok && !slices.ContainsFunc(fragments, func(f fragment) bool { return f.path == name }) {
-			fragments = append(fragments, fragment{path: name, text: s})
+	if err == nil {
+		for _, candidate := range selection.Files {
+			name := candidate.Path
+			if text, ok := selection.Snippets[name]; ok && r.allowed[name] && !slices.ContainsFunc(fragments, func(f fragment) bool { return f.path == name }) {
+				fragments = append(fragments, fragment{path: name, text: text})
+			}
 		}
 	}
 	return fragments

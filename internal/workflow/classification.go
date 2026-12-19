@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -49,28 +48,20 @@ func classificationContext(ctx context.Context, project, objective string, previ
 	if err != nil {
 		return input
 	}
-	files, err := requestedFiles(probe, root, revision, objective+"\n"+input.Previous)
+	if previous != nil && previous.Worktree != "" {
+		revision = ""
+	}
+	selection, err := workspace.SelectContext(probe, root, workspace.ContextQuery{
+		Objective: objective, Previous: input.Previous, Revision: revision, MaxFiles: 4,
+	})
 	if err != nil {
 		return input
 	}
-	if len(files) == 0 {
-		raw, err := workspace.Git(probe, root, "ls-files", "-z")
-		if err == nil {
-			tracked := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
-			if len(tracked) <= 512 {
-				tracked = slices.DeleteFunc(tracked, workspace.Sensitive)
-				files = workspace.SymbolFiles(probe, root, tracked, objective, input.Previous)
-			}
-		}
-	}
 	budget := 256
-	for _, file := range files {
-		if file != "" && len(file) <= budget && !workspace.Sensitive(file) {
-			input.ProjectFiles = append(input.ProjectFiles, file)
-			budget -= len(file)
-		}
-		if len(input.ProjectFiles) == 4 {
-			break
+	for _, candidate := range selection.Files {
+		if candidate.Score >= 350 && len(candidate.Path) <= budget {
+			input.ProjectFiles = append(input.ProjectFiles, candidate.Path)
+			budget -= len(candidate.Path)
 		}
 	}
 	return input

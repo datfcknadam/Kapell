@@ -218,7 +218,7 @@ func command() *cobra.Command {
 		tui.SetContext(cmd.Context())
 		return tui.RunE(tui, nil)
 	}
-	root.AddCommand(authCommand(chatGPT), doctorCommand(policy), statusCommand(state), tui, chatCommand(state), usageCommand(state), catalogCommand("providers", policy, state, chatGPT), catalogCommand("models", policy, state, chatGPT))
+	root.AddCommand(contextCommand(policy), authCommand(chatGPT), doctorCommand(policy), statusCommand(state), tui, chatCommand(state), usageCommand(state), catalogCommand("providers", policy, state, chatGPT), catalogCommand("models", policy, state, chatGPT))
 	return root
 }
 

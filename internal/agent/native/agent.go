@@ -33,7 +33,6 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 		turns = func() int { return len(t.Attempts) }
 	}
 	pruneBodies(hooks.StateDir, time.Now())
-	snippetCache := workspace.SnippetCache{}
 	if state.Tools == nil {
 		state.Tools = map[string]int{}
 	}
@@ -124,7 +123,6 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 		if err != nil {
 			return "", "", err
 		}
-		r.cache = snippetCache
 		prompt, err := r.prompt(ctx, t, cfg, snap)
 		r.root.Close()
 		endContext()
@@ -339,7 +337,7 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 	graph, notes := r.graphContext(ctx, t.Handoff.Objective)
 	s.ContextDecisions = notes
 	if len(graph) == 0 && len(notes) == 0 {
-		graph = r.initial(ctx, t.Handoff.Objective, t.Revision, snap)
+		graph = r.initial(ctx, t.Handoff.Objective, snap)
 	}
 	for _, f := range graph {
 		if f.required || len(s.Requests) == 0 {

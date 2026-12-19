@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,5 +254,43 @@ func TestTaskIntelligenceFallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestContextEngineWorkflowHandoff(t *testing.T) {
+	e, repo := setup(t)
+	for i := 0; i < 110; i++ {
+		if err := os.WriteFile(filepath.Join(repo, fmt.Sprintf("a%03d.go", i)), []byte("package sample\n// unrelated fixture\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := "z_target.go"
+	if err := os.WriteFile(filepath.Join(repo, name), []byte("package sample\n"+strings.Repeat("// padding for fixture\n", 200)+"func calculateLimit() int { return 81 }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "."}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "context fixture"}} {
+		if _, err := workspace.Git(t.Context(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	plan := testPlanProvider{run: func(r domain.Request) (domain.Response, error) {
+		calls++
+		if !strings.Contains(r.Prompt, "z_target.go") || !strings.Contains(r.Prompt, "return 81") || strings.Contains(r.Prompt, "a000.go") || len(r.Prompt) > 8192 {
+			t.Fatalf("wrong context delivered to Fast: %q", r.Prompt)
+		}
+		return domain.Response{Text: "z_target.go contains calculateLimit"}, nil
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{chatGPTPlan: plan}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "heuristic"}}}
+	task, err := e.NewAuto(t.Context(), repo, "Where is calculateLimit declared?", cfg, ModelOverride{})
+	if err != nil || task.Kind != repositorySearchKind {
+		t.Fatalf("contextual route: %s %v", task.Kind, err)
+	}
+	task, err = e.Run(t.Context(), task.ID, Options{})
+	if err != nil || task.State != "completed" || calls != 1 || !strings.Contains(task.Handoff.Snippets[name], "return 81") {
+		t.Fatalf("context checkpoint: state=%s calls=%d err=%v", task.State, calls, err)
 	}
 }
