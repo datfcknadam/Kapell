@@ -214,7 +214,7 @@ func TestCodexSandboxKeepsWorkspaceWriteScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, access := range []string{"read", "write"} {
-		executable, args, err := codexSandbox(alias, access == "write")
+		executable, args, err := codexSandbox(alias, access == "write", "never")
 		if err != nil {
 			t.Fatal(err)
 		}

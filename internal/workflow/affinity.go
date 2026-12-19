@@ -2,6 +2,20 @@ package workflow
 
 import "kapell/internal/domain"
 
+// A headless or never-approval run must start a fresh provider session if a
+// previous interactive run may have created a session-scoped approval cache.
+func canReuseApprovalSession(t *domain.Task, provider, session, policy string) bool {
+	if session == "" || policy == "on-request" {
+		return true
+	}
+	for _, a := range t.Attempts {
+		if a.Provider == provider && a.Session == session && a.ApprovalPolicy == "on-request" {
+			return false
+		}
+	}
+	return true
+}
+
 // Tasks retain one isolated repository, revision and worktree. Only reuse the most
 // recent write when the exact resulting tree, transport, model and effort still match.
 func affineSession(t *domain.Task, stage int, provider, model, effort, fingerprint string, promptBytes int) string {

@@ -49,20 +49,24 @@ type ProviderConfig struct {
 }
 
 type Config struct {
-	Execution     ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
-	Resources     ResourceBudget            `yaml:"resources,omitempty" json:"resources,omitempty"`
-	Routing       RoutingPolicy             `yaml:"routing,omitempty" json:"routing,omitempty"`
-	Benchmarks    BenchmarkPolicy           `yaml:"benchmarks,omitempty" json:"benchmarks,omitempty"`
-	ReadOnlyKinds []string                  `yaml:"read_only_kinds,omitempty"`
-	AllowPaid     bool                      `yaml:"allow_paid,omitempty"`
-	Budget        int64                     `yaml:"task_budget_microusd,omitempty"`
-	Providers     map[string]ProviderConfig `yaml:"providers"`
-	Workflow      []Step                    `yaml:"workflow"`
-	Checks        [][]string                `yaml:"checks"`
-	ContextBytes  int                       `yaml:"context_bytes"`
+	ApprovalPolicy string                    `yaml:"approval_policy,omitempty" json:"approval_policy,omitempty"`
+	Execution      ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
+	Resources      ResourceBudget            `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Routing        RoutingPolicy             `yaml:"routing,omitempty" json:"routing,omitempty"`
+	Benchmarks     BenchmarkPolicy           `yaml:"benchmarks,omitempty" json:"benchmarks,omitempty"`
+	ReadOnlyKinds  []string                  `yaml:"read_only_kinds,omitempty"`
+	AllowPaid      bool                      `yaml:"allow_paid,omitempty"`
+	Budget         int64                     `yaml:"task_budget_microusd,omitempty"`
+	Providers      map[string]ProviderConfig `yaml:"providers"`
+	Workflow       []Step                    `yaml:"workflow"`
+	Checks         [][]string                `yaml:"checks"`
+	ContextBytes   int                       `yaml:"context_bytes"`
 }
 
 func (c Config) Validate() error {
+	if c.ApprovalPolicy != "" && c.ApprovalPolicy != "never" && c.ApprovalPolicy != "on-request" {
+		return fmt.Errorf("approval_policy must be never or on-request")
+	}
 	if err := c.Execution.Validate(); err != nil {
 		return err
 	}
@@ -188,6 +192,7 @@ type Usage struct {
 }
 
 type Attempt struct {
+	ApprovalPolicy    string         `json:"approval_policy,omitempty"`
 	Activity          *ProviderEvent `json:"activity,omitempty"`
 	LastProviderEvent time.Time      `json:"last_provider_event,omitzero"`
 	ToolCalls         int            `json:"tool_calls,omitempty"`
@@ -303,6 +308,7 @@ type Quota struct {
 }
 
 type Request struct {
+	Approve                                   ApprovalHandler `json:"-"`
 	TaskID                                    string
 	Step                                      int
 	OutputSchema                              json.RawMessage

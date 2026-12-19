@@ -252,6 +252,69 @@ func TestAcceptedSubmissionPreservesIdenticalNewDraft(t *testing.T) {
 	}
 }
 
+func TestApprovalCardKeepsDraftAndRequiresExplicitDecision(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.editor.SetValue("next draft")
+	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
+	prompt := &approvalPrompt{ctx: t.Context(), reply: make(chan domain.ApprovalDecision, 1),
+		request: domain.ApprovalRequest{Kind: "Command", Provider: "codex", Details: "go test ./...\n" + strings.Repeat("Long preview\n", 30),
+			Choices: []domain.ApprovalDecision{domain.ApproveOnce, domain.ApproveSession, domain.Decline, domain.CancelApproval}}}
+	m.Update(runUpdate{approval: prompt})
+	for _, size := range [][2]int{{80, 24}, {100, 30}, {120, 40}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		frame := ansi.Strip(m.View())
+		if !strings.Contains(frame, "Permission required") || !strings.Contains(frame, "go test ./...") ||
+			!strings.Contains(frame, "❯ 3. Deny") || !strings.Contains(frame, "Cancel this task") {
+			t.Fatal(frame)
+		}
+		if len(strings.Split(frame, "\n")) > size[1] {
+			t.Fatalf("approval card exceeds terminal height: %v", size)
+		}
+		for _, line := range strings.Split(frame, "\n") {
+			if ansi.StringWidth(line) > size[0] {
+				t.Fatal("approval card exceeds terminal width", line)
+			}
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1"), Paste: true})
+	if m.approval.choice != 2 {
+		t.Fatal("pasted input changed approval selection")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.approval.preview.YOffset == 0 {
+		t.Fatal("approval details cannot be scrolled")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	select {
+	case <-prompt.reply:
+		t.Fatal("selection alone approved action")
+	default:
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if decision := <-prompt.reply; decision != domain.ApproveOnce || m.editor.Value() != "next draft" || m.approval != nil {
+		t.Fatal("approval did not preserve the draft", decision, m.editor.Value())
+	}
+}
+
+func TestApprovalEscapeAndExpiredRequestNeverGrant(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.updates = &runMailbox{ready: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	p := &approvalPrompt{ctx: ctx, reply: make(chan domain.ApprovalDecision, 1),
+		request: domain.ApprovalRequest{Kind: "Command", Details: "command", Choices: []domain.ApprovalDecision{domain.ApproveOnce, domain.Decline}}}
+	m.Update(runUpdate{approval: p})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if decision := <-p.reply; decision != domain.Decline {
+		t.Fatal(decision)
+	}
+	m.Update(runUpdate{approval: p})
+	cancel()
+	m.Update(heartbeat(time.Now()))
+	if m.approval != nil || len(p.reply) != 0 {
+		t.Fatal("expired permission generated a decision")
+	}
+}
+
 func TestScreenSelectionCopiesPlainUnicodeAndReverseDrag(t *testing.T) {
 	s := screenSelection{
 		rows:  []string{"prefix \x1b[34mпривет 世界\x1b[0m", "ещё текст   "},

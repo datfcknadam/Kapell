@@ -38,8 +38,20 @@ func (m *conversation) writeStage(b *strings.Builder, t domain.Task, step int, t
 			model = a.Model
 		}
 		fmt.Fprintln(b, m.theme.heading.Render("Kapell"), m.theme.muted.Render(safeText(strings.TrimSpace(stage.Role+" · "+a.Provider+" "+model))))
-		for _, event := range t.Events {
+		for eventIndex, event := range t.Events {
 			if !attemptEvent(t, i, event) {
+				continue
+			}
+			if action, ok := strings.CutPrefix(event.Message, a.Provider+" approval requested · "); ok {
+				fmt.Fprintln(b, m.theme.warning.Render("Permission requested · "+safeText(action)))
+				if m.approval == nil || eventIndex != len(t.Events)-1 {
+					fmt.Fprintln(b, safeText(event.Text))
+				}
+				fmt.Fprintln(b)
+				continue
+			}
+			if decision, ok := strings.CutPrefix(event.Message, a.Provider+" approval decision · "); ok {
+				fmt.Fprintln(b, m.theme.muted.Render("Permission decision · "+safeText(decision)))
 				continue
 			}
 			if event.Text != "" {

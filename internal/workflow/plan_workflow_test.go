@@ -2,11 +2,13 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"kapell/internal/domain"
 	"kapell/internal/providers"
@@ -32,6 +34,98 @@ func (p testPlanProvider) Models(context.Context) ([]domain.Model, error) {
 func (testPlanProvider) Quota(context.Context) domain.Quota { return domain.Quota{State: "unknown"} }
 func (p testPlanProvider) Run(_ context.Context, r domain.Request, _ func(domain.ProviderEvent)) (domain.Response, error) {
 	return p.run(r)
+}
+
+func TestApprovalDecisionPersistedBeforeProviderReceivesIt(t *testing.T) {
+	for _, mode := range []string{"on-request", "never", "headless"} {
+		t.Run(mode, func(t *testing.T) {
+			e, repo := setup(t)
+			cfg := domain.Config{ContextBytes: 8192, Providers: map[string]domain.ProviderConfig{
+				"codex": {Kind: "codex", Transport: "app-server"},
+			}, Workflow: []domain.Step{{Role: "implementer", Provider: "codex"}, {Role: "tester", Provider: "local"}},
+				Checks: [][]string{{"grep", "-q", "edited", "tracked.txt"}}}
+			if mode != "headless" {
+				cfg.ApprovalPolicy = mode
+			}
+			task, err := e.New(t.Context(), repo, "Edit tracked.txt", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "headless" {
+				e.OnApproval = func(_ context.Context, request domain.ApprovalRequest) domain.ApprovalDecision {
+					snapshot, err := e.Store.Get(task.ID)
+					if err != nil || snapshot.Message != "Waiting for permission decision" || request.Worktree != task.Worktree {
+						t.Fatal("request was not persisted before prompt", snapshot.Message, err)
+					}
+					return domain.ApproveOnce
+				}
+			}
+			e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+				return map[string]domain.Provider{"codex": testPlanProvider{
+					caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true},
+					run: func(r domain.Request) (domain.Response, error) {
+						if mode == "on-request" {
+							if r.Approve == nil || r.Approve(t.Context(), domain.ApprovalRequest{
+								Kind: "Command", Details: "fixture command", Choices: []domain.ApprovalDecision{domain.ApproveOnce, domain.Decline}}) != domain.ApproveOnce {
+								return domain.Response{}, fmt.Errorf("approval was not delivered to provider")
+							}
+							snapshot, err := e.Store.Get(task.ID)
+							if err != nil || !slices.ContainsFunc(snapshot.Events, func(ev domain.Event) bool {
+								return strings.Contains(ev.Message, "approval decision · accept")
+							}) {
+								return domain.Response{}, fmt.Errorf("grant reached provider before audit was saved: %v", err)
+							}
+						} else if r.Approve != nil {
+							return domain.Response{}, fmt.Errorf("noninteractive mode received approval handler")
+						}
+						return domain.Response{Text: "edited", Model: r.Model, Session: "fixture-session"}, os.WriteFile(filepath.Join(r.Directory, "tracked.txt"), []byte("edited\n"), 0600)
+					},
+				}}, nil
+			}
+			result, err := e.Run(t.Context(), task.ID, Options{})
+			if err != nil || result.State != "completed" {
+				t.Fatal(result.State, result.Message, err)
+			}
+			if mode == "on-request" && canReuseApprovalSession(&result, "codex", "fixture-session", "never") {
+				t.Fatal("headless run could reuse interactive approval cache")
+			}
+		})
+	}
+}
+
+type expiringApprovalProvider struct{ testPlanProvider }
+
+func (expiringApprovalProvider) Run(ctx context.Context, r domain.Request, _ func(domain.ProviderEvent)) (domain.Response, error) {
+	wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	r.Approve(wait, domain.ApprovalRequest{Kind: "Command", Details: "fixture command",
+		Choices: []domain.ApprovalDecision{domain.ApproveOnce, domain.Decline}})
+	return domain.Response{}, wait.Err()
+}
+
+func TestExpiredApprovalStopsBeforeAutomaticRetry(t *testing.T) {
+	e, repo := setup(t)
+	cfg := domain.Config{ContextBytes: 8192, Providers: map[string]domain.ProviderConfig{
+		"codex": {Kind: "codex", Transport: "app-server"},
+	}, Workflow: []domain.Step{{Role: "implementer", Provider: "codex"}, {Role: "tester", Provider: "local"}},
+		Checks: [][]string{{"true"}}}
+	e.OnApproval = func(ctx context.Context, _ domain.ApprovalRequest) domain.ApprovalDecision {
+		<-ctx.Done()
+		return domain.CancelApproval
+	}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{"codex": expiringApprovalProvider{
+			testPlanProvider{caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true}},
+		}}, nil
+	}
+	task, err := e.New(t.Context(), repo, "Edit tracked.txt", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = e.Run(t.Context(), task.ID, Options{})
+	if err != nil || task.State != "waiting_for_user" || len(task.Attempts) != 1 || task.Attempts[0].Status != "interrupted_write" {
+		t.Fatal("expired permission did not retain the interrupted worktree", task.State, task.Attempts, err)
+	}
 }
 
 func TestPlanWorkflowRepairsAndValidates(t *testing.T) {

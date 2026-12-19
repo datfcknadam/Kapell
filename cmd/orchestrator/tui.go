@@ -24,7 +24,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R20.0.5-rc"
+var version = "R20.0.6-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -109,6 +109,7 @@ func interactiveTerminal() bool {
 }
 
 type runUpdate struct {
+	approval  *approvalPrompt
 	text      string
 	task      domain.Task
 	err       error
@@ -140,6 +141,9 @@ func (b *runMailbox) publish(update runUpdate) {
 	}
 	if update.text != "" {
 		b.next.text, b.next.at = update.text, update.at
+	}
+	if update.approval != nil {
+		b.next.approval = update.approval
 	}
 	b.next.done, b.next.err = update.done, update.err
 	select {
@@ -176,6 +180,7 @@ type conversation struct {
 	project, policy, connection, profile string
 	theme                                conversationTheme
 	settings                             *settingsForm
+	approval                             *approvalCard
 	workspaces                           []projectWorktree
 	workspaceChoice                      int
 	workspaceError                       string
@@ -300,6 +305,10 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.draftRevision != m.draftPersisted {
 			cmd = m.writeDraft()
 		}
+		if m.approval != nil && m.approval.ctx.Err() != nil {
+			m.closeApproval(domain.Decline)
+			return m.finish(tea.Batch(nextHeartbeat(), m.periodicResources(), cmd))
+		}
 		return m, tea.Batch(nextHeartbeat(), m.periodicResources(), cmd)
 	case resourceUpdate:
 		m.resourcePending = false
@@ -373,6 +382,10 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case runUpdate:
 		m.contentDirty = true
+		if msg.approval != nil && !msg.done && msg.approval.ctx.Err() == nil {
+			m.approval = newApprovalCard(msg.approval)
+			m.selection = nil
+		}
 		if msg.task.ID != "" {
 			if m.task.ID != msg.task.ID {
 				m.sessionStep, m.sessionAttempt = 0, 0
@@ -394,6 +407,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.submitted = ""
 		}
 		if msg.done {
+			m.approval = nil
 			if m.submitted != "" {
 				m.restoreSubmission()
 			}
@@ -420,6 +434,10 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.selectScreen(msg); handled {
 			return m, cmd
 		}
+		if m.approval != nil && tea.MouseEvent(msg).IsWheel() {
+			m.approval.preview, _ = m.approval.preview.Update(msg)
+			return m, nil
+		}
 		if m.settings == nil && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) && msg.Action == tea.MouseActionPress {
 			m.history, _ = m.history.Update(msg)
 			if m.panel == "" {
@@ -435,6 +453,9 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if key == "ctrl+c" && wasVisible {
 				return m, nil
 			}
+		}
+		if m.approval != nil {
+			return m.finish(m.approvalKey(msg))
 		}
 		if m.settings != nil && key != "ctrl+c" {
 			return m.finish(m.settingsKey(msg))
@@ -705,6 +726,16 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 	task, e := m.task, m.engine
 	project, policy, explicit := m.project, m.policy, m.explicit
 	e.Log = nil
+	e.OnApproval = func(ctx context.Context, request domain.ApprovalRequest) domain.ApprovalDecision {
+		prompt := &approvalPrompt{ctx: ctx, request: request, reply: make(chan domain.ApprovalDecision, 1)}
+		ch.publish(runUpdate{approval: prompt})
+		select {
+		case decision := <-prompt.reply:
+			return decision
+		case <-ctx.Done():
+			return domain.CancelApproval
+		}
+	}
 	var stream strings.Builder
 	var lastFlush time.Time
 	seenEvents, seenAttempts := len(task.Events), len(task.Attempts)

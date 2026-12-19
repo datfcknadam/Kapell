@@ -26,6 +26,8 @@ type settingField struct {
 
 func (f settingField) choices() []string {
 	switch f.path {
+	case "approval_policy":
+		return []string{"on-request", "never"}
 	case "resources.max_effort":
 		return []string{"", "none", "minimal", "low", "medium", "high"}
 	case "execution_mode":
@@ -116,6 +118,7 @@ func (m *conversation) openSettings(task bool) tea.Cmd {
 			return m.editConfigYAML(form.original)
 		}
 		form.fields = append(resourceFields(cfg.Resources, false),
+			settingField{"approval_policy", "Action approvals", cfg.ApprovalPolicy, "on-request in TUI (default) / never", false},
 			settingField{"execution_mode", "Execution mode", string(cfg.Execution), "auto / fast / direct / deep", false},
 			settingField{"routing.policy", "Routing policy", cfg.Routing.Policy, "economy / balanced / quality", false},
 			settingField{"routing.classifier.mode", "Classifier", cfg.Routing.Classifier.Mode, "off / heuristic / llm / hybrid; blank uses default", false},

@@ -12,5 +12,6 @@ go test -p 2 ./cmd/orchestrator ./internal/workflow
 go build -o "$binary" ./cmd/orchestrator
 "$python" scripts/tui_pty_smoke.py "$binary" "$output/composer.ansi"
 "$python" scripts/tui_ux_smoke.py "$binary" "$output"
+"$python" scripts/tui_approval_smoke.py "$binary" "$output/approval"
 "$python" scripts/tui_activity_smoke.py "$binary" "$output/activity.ansi" --duration 32
 printf 'TUI verification artifacts: %s\n' "$output"

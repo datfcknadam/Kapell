@@ -1,4 +1,5 @@
 execution_mode: auto
+approval_policy: on-request
 resources:
   max_turns: 6
   max_repairs: 1

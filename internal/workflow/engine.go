@@ -30,6 +30,7 @@ type Engine struct {
 	Log           io.Writer
 	OnUpdate      func(domain.Task)
 	OnText        func(string)
+	OnApproval    domain.ApprovalHandler
 	promptContext *promptContext
 	catalogs      map[string][]domain.Model
 	registry      func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error)
@@ -419,8 +420,15 @@ type stageJob struct {
 type stageUpdate struct {
 	Job      stageJob
 	Event    *domain.ProviderEvent
+	Approval *stageApproval
 	Response domain.Response
 	Err      error
+}
+
+type stageApproval struct {
+	ctx     context.Context
+	request domain.ApprovalRequest
+	reply   chan domain.ApprovalDecision
 }
 
 func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, registry map[string]domain.Provider, save func() error) (string, error) {
@@ -558,9 +566,26 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 		updates := make(chan stageUpdate, 32)
 		var wg sync.WaitGroup
 		for _, job := range jobs {
+			interactiveApproval := len(jobs) == 1 && t.Attempts[job.Attempt].ApprovalPolicy == "on-request"
 			wg.Go(func() {
 				callCtx, stop := context.WithTimeout(batchCtx, job.Timeout)
 				defer stop()
+				if interactiveApproval {
+					job.Request.Approve = func(ctx context.Context, request domain.ApprovalRequest) domain.ApprovalDecision {
+						pending := &stageApproval{ctx: ctx, request: request, reply: make(chan domain.ApprovalDecision, 1)}
+						select {
+						case updates <- stageUpdate{Job: job, Approval: pending}:
+						case <-ctx.Done():
+							return domain.CancelApproval
+						}
+						select {
+						case decision := <-pending.reply:
+							return decision
+						case <-ctx.Done():
+							return domain.CancelApproval
+						}
+					}
+				}
 				response, err := job.Provider.Run(callCtx, job.Request, func(ev domain.ProviderEvent) {
 					select {
 					case updates <- stageUpdate{Job: job, Event: &ev}:
@@ -573,12 +598,50 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 		go func() { wg.Wait(); close(updates) }()
 		var saveErr error
 		state := ""
+		expiredApproval := -1
 		partial := make(map[int]string)
 		for update := range updates {
 			if saveErr != nil {
 				continue
 			}
 			a := &t.Attempts[update.Job.Attempt]
+			if pending := update.Approval; pending != nil {
+				attempt := update.Job.Attempt
+				pending.request.Provider, pending.request.Worktree = a.Provider, t.Worktree
+				t.Message = "Waiting for permission decision"
+				a.LastProviderEvent = time.Now()
+				t.Events = append(t.Events, domain.Event{At: time.Now(), Attempt: &attempt,
+					Message: a.Provider + " approval requested · " + pending.request.Kind,
+					Text:    workspace.Limit(workspace.Clean(pending.request.Details), 65536)})
+				saveErr = save()
+				if saveErr != nil {
+					cancel()
+					continue
+				}
+				decision := e.OnApproval(pending.ctx, pending.request)
+				if pending.ctx.Err() != nil {
+					decision = domain.CancelApproval
+					if errors.Is(pending.ctx.Err(), context.DeadlineExceeded) {
+						expiredApproval = attempt
+					}
+				} else if !pending.request.Allows(decision) {
+					decision = domain.Decline
+				}
+				t.Message = ""
+				a.LastProviderEvent = time.Now()
+				decisionMessage := a.Provider + " approval decision · " + string(decision)
+				if expiredApproval == attempt {
+					decisionMessage += " (expired)"
+				}
+				t.Events = append(t.Events, domain.Event{At: time.Now(), Attempt: &attempt, Message: decisionMessage})
+				saveErr = save()
+				if saveErr != nil {
+					cancel()
+					continue
+				}
+				pending.reply <- decision
+				continue
+			}
 			if update.Event != nil {
 				if update.Event.TextDelta != "" {
 					partial[update.Job.Attempt] = workspace.Limit(partial[update.Job.Attempt]+update.Event.TextDelta, 65536)
@@ -641,6 +704,11 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 					delete(partial, attempt)
 				}
 				next, err := e.record(ctx, t, update)
+				if err == nil && expiredApproval == update.Job.Attempt && ctx.Err() == nil && a.Status != "succeeded" {
+					a.Status, a.Failure = "interrupted_write", "Permission request expired"
+					t.Message = "Permission request expired. Review the retained worktree before retrying."
+					next = "waiting_for_user"
+				}
 				if a.Status == "unavailable" {
 					unavailable[a.Provider] = true
 				}
@@ -1056,14 +1124,27 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	}
 	session := sessions[key]
 	transport := chosen.Transport
+	approvalPolicy := ""
+	if transport == "app-server" {
+		approvalPolicy = "never"
+		if step.Writes() && e.OnApproval != nil && t.Config.ApprovalPolicy != "never" {
+			approvalPolicy = "on-request"
+		}
+	}
+	if !canReuseApprovalSession(t, chosen.Name, session, approvalPolicy) {
+		session = ""
+	}
 	if session == "" && step.Writes() && transport == "app-server" {
 		session = affineSession(t, i, chosen.Name, chosen.Model.ID, effort, before, len(prompt))
+		if !canReuseApprovalSession(t, chosen.Name, session, approvalPolicy) {
+			session = ""
+		}
 		if session != "" {
 			prompt = compactSessionPrompt(t, chosen.Name, session, prompt)
 		}
 	}
 	q := quotaBefore[chosen.Name]
-	a := domain.Attempt{Kind: kind, QuotaBefore: &q, Step: i, Transport: transport, SessionReused: session != "", Reservation: chosen.Reservation, Provider: chosen.Name, Model: chosen.Model.ID, Effort: effort, Reason: reason, Started: time.Now(), Status: "running", Before: before, ContextBytes: len(prompt)}
+	a := domain.Attempt{Kind: kind, QuotaBefore: &q, Step: i, Transport: transport, ApprovalPolicy: approvalPolicy, SessionReused: session != "", Reservation: chosen.Reservation, Provider: chosen.Name, Model: chosen.Model.ID, Effort: effort, Reason: reason, Started: time.Now(), Status: "running", Before: before, ContextBytes: len(prompt)}
 	e.log(t, reason)
 	t.Attempts = append(t.Attempts, a)
 	return stageJob{Attempt: len(t.Attempts) - 1, Provider: registry[chosen.Name], Timeout: timeout(step, t.Config.Resources), Request: domain.Request{

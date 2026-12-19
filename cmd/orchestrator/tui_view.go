@@ -44,7 +44,7 @@ func (m *conversation) closePanel() {
 }
 
 func (m *conversation) paletteVisible() bool {
-	if m.settings != nil {
+	if m.settings != nil || m.approval != nil {
 		return false
 	}
 	value := m.editor.Value()
@@ -90,7 +90,10 @@ func (m *conversation) layout() {
 	if m.settings != nil {
 		height = 0
 	}
-	if height > 0 && m.editor.Height() != height {
+	if m.approval != nil {
+		height = m.approval.layout(width, m.height)
+	}
+	if height > 0 && m.approval == nil && m.editor.Height() != height {
 		m.editor.SetHeight(height)
 	}
 	// Header, activity, composer and footer use the same row count here and in View.
@@ -194,6 +197,11 @@ func (m *conversation) chrome(width int) []string {
 	if !m.history.AtBottom() && m.panel == "" {
 		footer = fmt.Sprintf("History %d%% · Wheel / PgDn newer · Ctrl+End latest", int(m.history.ScrollPercent()*100))
 	}
+	if m.approval != nil {
+		activity, detail = "Waiting for your permission", m.approval.request.Kind+" · "+m.approval.request.Provider
+		style = t.warning
+		footer = "↑↓ Choose · Enter confirm · Esc deny · PgUp/PgDn details"
+	}
 	resources := m.resourceBar(width)
 	resourceStyle := t.text
 	if strings.Contains(resources, " WARN") || strings.Contains(resources, " LOW") {
@@ -220,7 +228,9 @@ func (m *conversation) screen() string {
 	rows := append([]string{}, fixed[:3]...)
 	rows = append(rows, m.history.View())
 	rows = append(rows, fixed[3:6]...)
-	if m.settings == nil {
+	if m.approval != nil {
+		rows = append(rows, m.approvalView(width))
+	} else if m.settings == nil {
 		rows = append(rows, m.editor.View())
 	}
 	rows = append(rows, m.paletteLines(width)...)

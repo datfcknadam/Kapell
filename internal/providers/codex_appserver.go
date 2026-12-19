@@ -28,9 +28,11 @@ type codexRPCClient struct {
 	stderr                       *tail
 	nextID                       int
 	activeSession, model, effort string
+	approvalPolicy               string
 	totals                       appTokenCount
 	rolloutPath, sessionsDir     string
 	cleanup                      func()
+	serverRequest                func(codexRPCMessage) (any, bool)
 }
 
 type codexRPCMessage struct {
@@ -125,7 +127,14 @@ func (c *codexRPCClient) read() (codexRPCMessage, error) {
 		return msg, errors.New("invalid Codex app-server message")
 	}
 	if msg.Method != "" && len(msg.ID) != 0 {
-		// The workflow cannot authorize server-initiated requests.
+		if c.serverRequest != nil {
+			if result, handled := c.serverRequest(msg); handled {
+				if c.ctx.Err() != nil {
+					return codexRPCMessage{}, c.ctx.Err()
+				}
+				return codexRPCMessage{}, c.encoder.Encode(map[string]any{"id": msg.ID, "result": result})
+			}
+		}
 		err := c.encoder.Encode(map[string]any{"id": msg.ID, "error": map[string]any{"code": -32601, "message": "Request unsupported by Kapell"}})
 		return codexRPCMessage{}, err
 	}
@@ -174,7 +183,8 @@ func (a *adapter) codexAppServer(ctx context.Context, r domain.Request, emit fun
 }
 
 func (a *adapter) openCodexAppServer(ctx context.Context, r domain.Request) (*codexRPCClient, error) {
-	executable, sandbox, err := codexSandbox(a.config.Command, r.Write)
+	policy := codexApprovalPolicy(r)
+	executable, sandbox, err := codexSandbox(a.config.Command, r.Write, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +195,10 @@ func (a *adapter) openCodexAppServer(ctx context.Context, r domain.Request) (*co
 	}
 	args = append(args, tempPolicy...)
 	args = append(args, codexRolePolicy(r.Role)...)
-	args = append(args, "-c", "approval_policy=\"never\"")
+	args = append(args, "-c", "approval_policy="+strconv.Quote(policy))
+	if policy == "on-request" {
+		args = append(args, "-c", "approvals_reviewer=\"user\"")
+	}
 	if r.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(r.Effort))
 	}
@@ -241,6 +254,14 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 
 	var baseline, totals appTokenCount
 	var started, haveBaseline bool
+	items := make(map[string]codexItem)
+	policy := codexApprovalPolicy(r)
+	if policy == "on-request" {
+		c.serverRequest = func(msg codexRPCMessage) (any, bool) {
+			return codexApproval(ctx, r, msg, turn.Session, turnID, started, items, emit)
+		}
+		defer func() { c.serverRequest = nil }()
+	}
 	if r.Session != "" && r.Session == c.activeSession {
 		baseline, haveBaseline = c.totals, c.totals.InputTokens != nil
 	}
@@ -317,6 +338,9 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 				return
 			}
 			kind = "item.started"
+			if event.Item.ID != "" && event.Item.Type == "fileChange" {
+				items[event.Item.ID] = event.Item
+			}
 			if msg.Method == "item/completed" {
 				turn.item(event.Item)
 				kind = "item.completed"
@@ -350,8 +374,11 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 			emit(codexActivity(kind, turn.Session, event.Item))
 		}
 	}
-	if r.Session == "" || r.Session != c.activeSession {
-		params := map[string]any{"cwd": r.Directory, "approvalPolicy": "never"}
+	if r.Session == "" || r.Session != c.activeSession || policy != c.approvalPolicy {
+		params := map[string]any{"cwd": r.Directory, "approvalPolicy": policy}
+		if policy == "on-request" {
+			params["approvalsReviewer"] = "user"
+		}
 		if r.Model != "" && r.Model != "default" {
 			params["model"] = r.Model
 		}
@@ -362,10 +389,18 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 		}
 		var thread struct {
 			Model, ReasoningEffort string
+			ApprovalPolicy         json.RawMessage
+			ApprovalsReviewer      string
 			Thread                 struct{ ID, Path string }
 		}
 		if err := c.call(method, params, &thread, nil); err != nil {
 			return finish(err)
+		}
+		if policy == "on-request" && (string(thread.ApprovalPolicy) != strconv.Quote(policy) || thread.ApprovalsReviewer != "user") {
+			return finish(domain.UnavailableError{Reason: "Codex did not confirm user-controlled approval policy"})
+		}
+		if policy == "never" && len(thread.ApprovalPolicy) > 0 && string(thread.ApprovalPolicy) != strconv.Quote(policy) {
+			return finish(domain.UnavailableError{Reason: "Codex did not confirm the no-approval policy"})
 		}
 		turn.Session, c.rolloutPath = thread.Thread.ID, thread.Thread.Path
 		turn.Model, turn.Effort = thread.Model, thread.ReasoningEffort
@@ -373,6 +408,7 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 			return finish(errors.New("invalid Codex app-server thread"))
 		}
 		c.activeSession, c.model, c.effort = turn.Session, turn.Model, turn.Effort
+		c.approvalPolicy = policy
 	} else {
 		turn.Session, turn.Model, turn.Effort = c.activeSession, c.model, c.effort
 	}
@@ -380,6 +416,10 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 		return finish(errors.New("Codex app-server substituted an Astra model"))
 	}
 	params := map[string]any{"threadId": turn.Session, "input": []map[string]any{{"type": "text", "text": r.Prompt, "text_elements": []any{}}}}
+	params["approvalPolicy"] = policy
+	if policy == "on-request" {
+		params["approvalsReviewer"] = "user"
+	}
 	if domain.NamedModel(r.Model) {
 		params["model"] = r.Model
 	}

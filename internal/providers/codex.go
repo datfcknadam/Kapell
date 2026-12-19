@@ -19,7 +19,7 @@ import (
 )
 
 // Codex re-executes its own binary inside the filesystem sandbox to read AGENTS.md.
-func codexSandbox(command string, write bool) (string, []string, error) {
+func codexSandbox(command string, write bool, approvalPolicy string) (string, []string, error) {
 	executable, err := exec.LookPath(command)
 	if err != nil {
 		return "", nil, err
@@ -40,7 +40,7 @@ func codexSandbox(command string, write bool) (string, []string, error) {
 			mode = "workspace-write"
 		}
 		return resolved, []string{
-			"-a", "never",
+			"-a", approvalPolicy,
 			"-c", "sandbox_mode=" + strconv.Quote(mode),
 			"-c", "sandbox_workspace_write.network_access=false",
 			"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
@@ -56,7 +56,7 @@ func codexSandbox(command string, write bool) (string, []string, error) {
 		access = "write"
 	}
 	profile := `{filesystem={":minimal"="read",glob_scan_max_depth=8,` + runtimeFiles + `":workspace_roots"={"."=` + strconv.Quote(access) + `,"**/.env"="deny","**/.env.*"="deny","**/.aws/**"="deny","**/.ssh/**"="deny","**/.codex/**"="deny","**/*.pem"="deny","**/*.key"="deny","**/*.p12"="deny","**/*.pfx"="deny","**/*credential*"="deny","**/*secret*"="deny"}},network={enabled=false}}`
-	return executable, []string{"-a", "never", "-c", "default_permissions=\"kapell\"", "-c", "permissions.kapell=" + profile}, nil
+	return executable, []string{"-a", approvalPolicy, "-c", "default_permissions=\"kapell\"", "-c", "permissions.kapell=" + profile}, nil
 }
 
 func codexRolePolicy(role string) []string {
@@ -138,9 +138,15 @@ func (a *adapter) codex(ctx context.Context, r domain.Request, emit func(domain.
 }
 
 type codexItem struct {
-	Type, Text, Phase, Command string
-	Changes                    []struct{ Path string }
-	CommandActions             []struct{ Type, Path string }
+	ID, Type, Text, Phase, Command string
+	Changes                        []struct {
+		Path, Diff string
+		Kind       struct {
+			Type     string
+			MovePath string `json:"move_path"`
+		}
+	}
+	CommandActions []struct{ Type, Path string }
 }
 
 func codexActivity(kind, session string, item codexItem) domain.ProviderEvent {
@@ -239,7 +245,7 @@ func codexFilesystemHelperDenied(message string) bool {
 }
 
 func (a *adapter) codexExec(ctx context.Context, r domain.Request, emit func(domain.ProviderEvent)) (domain.Response, error) {
-	executable, sandbox, err := codexSandbox(a.config.Command, r.Write)
+	executable, sandbox, err := codexSandbox(a.config.Command, r.Write, "never")
 	if err != nil {
 		return domain.Response{}, err
 	}
