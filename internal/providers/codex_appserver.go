@@ -124,7 +124,7 @@ func (c *codexRPCClient) read() (codexRPCMessage, error) {
 		return msg, io.ErrUnexpectedEOF
 	}
 	if json.Unmarshal(c.scanner.Bytes(), &msg) != nil {
-		return msg, errors.New("invalid Codex app-server message")
+		return msg, domain.RuntimeError{Kind: "protocol", Reason: "invalid Codex app-server message"}
 	}
 	if msg.Method != "" && len(msg.ID) != 0 {
 		if c.serverRequest != nil {
@@ -233,9 +233,22 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 	var turn codexTurn
 	var usageUpdates, lastTotal int64
 	var turnID string
+	toolItems := map[string]bool{}
+	countTool := func(item struct{ ID, Type string }) {
+		switch item.Type {
+		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall":
+			if item.ID != "" {
+				toolItems[item.ID] = true
+			}
+		}
+	}
 	finish := func(err error) (domain.Response, error) {
 		if usageUpdates > 0 {
 			turn.Usage.UsageUpdates = &usageUpdates
+		}
+		if turnID != "" {
+			count := int64(len(toolItems))
+			turn.Usage.ToolCalls = &count
 		}
 		turn.Usage.ModelResponses = codexModelResponses(c.sessionsDir, c.rolloutPath, turn.Session, turnID)
 		var limit domain.LimitError
@@ -341,6 +354,7 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 			if event.Item.ID != "" && event.Item.Type == "fileChange" {
 				items[event.Item.ID] = event.Item
 			}
+			countTool(struct{ ID, Type string }{event.Item.ID, event.Item.Type})
 			if msg.Method == "item/completed" {
 				turn.item(event.Item)
 				kind = "item.completed"
@@ -353,6 +367,7 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 				return
 			}
 			for _, item := range event.Turn.Items {
+				countTool(struct{ ID, Type string }{item.ID, item.Type})
 				turn.item(item)
 			}
 			if r.Session == "" {
@@ -405,7 +420,7 @@ func (c *codexRPCClient) runTurn(ctx context.Context, r domain.Request, emit fun
 		turn.Session, c.rolloutPath = thread.Thread.ID, thread.Thread.Path
 		turn.Model, turn.Effort = thread.Model, thread.ReasoningEffort
 		if turn.Session == "" || (r.Session != "" && r.Session != turn.Session) {
-			return finish(errors.New("invalid Codex app-server thread"))
+			return finish(domain.RuntimeError{Kind: "protocol", Reason: "invalid Codex app-server thread"})
 		}
 		c.activeSession, c.model, c.effort = turn.Session, turn.Model, turn.Effort
 		c.approvalPolicy = policy

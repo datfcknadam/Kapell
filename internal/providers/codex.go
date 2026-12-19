@@ -236,7 +236,7 @@ func (t *codexTurn) result(ctx context.Context, processErr error, stderr string)
 	case processErr != nil:
 		return t.Response, fmt.Errorf("Codex process: %w", processErr)
 	default:
-		return t.Response, errors.New("Codex exited without a successful turn and final answer")
+		return t.Response, domain.RuntimeError{Kind: "protocol", Reason: "Codex exited without a successful turn and final answer"}
 	}
 }
 

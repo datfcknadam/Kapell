@@ -35,6 +35,8 @@ func (m *conversation) showRecovery() {
 	if m.updates == nil && m.hasInterruptedWrite() {
 		m.recoveryChoice, m.recoveryConfirm = 0, -1
 		m.openPanel("/recovery")
+	} else if m.nativeHandoffPending() {
+		m.openNativeHandoff()
 	}
 }
 

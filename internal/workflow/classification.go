@@ -4,26 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"kapell/internal/classify"
 	"kapell/internal/domain"
 	"kapell/internal/router"
+	"kapell/internal/workspace"
 )
 
-func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models ModelOverride, objective string, previous *domain.Task, started time.Time) (kind string, complexity int, record *domain.Classification, err error) {
-	kind, complexity = router.Intent(objective)
-	settings := cfg.Routing.Classifier.WithDefaults()
-	if settings.Mode == "" || settings.Mode == "off" {
-		return
-	}
+func classificationContext(ctx context.Context, project, objective string, previous *domain.Task, enabled bool) classify.ClassificationContext {
 	input := classify.ClassificationContext{Objective: objective}
-	used := 0
+	if !enabled {
+		return input
+	}
 	if previous != nil {
-		used, _ = ResourceCounts(previous)
 		if last := currentTurn(previous); last != nil {
-			input.Previous, input.PreviousKind = last.Objective, last.Kind
+			input.PreviousKind = last.Kind
+			if workspace.Clean(last.Objective) == last.Objective {
+				input.Previous = workspace.Limit(last.Objective, 256)
+			}
 			for i := len(previous.Config.Workflow) - 1; i >= last.Start; i-- {
 				result, ok := previous.Results[i]
 				if ok && !result.Skipped && previous.Config.Workflow[i].Role == "tester" {
@@ -35,23 +36,97 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 				}
 			}
 		}
+		if previous.Worktree != "" {
+			project = previous.Worktree
+		}
 	}
+	if project == "" || router.StandaloneText(objective) {
+		return input
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	root, revision, err := workspace.Locate(probe, project)
+	if err != nil {
+		return input
+	}
+	files, err := requestedFiles(probe, root, revision, objective+"\n"+input.Previous)
+	if err != nil {
+		return input
+	}
+	if len(files) == 0 {
+		raw, err := workspace.Git(probe, root, "ls-files", "-z")
+		if err == nil {
+			tracked := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
+			if len(tracked) <= 512 {
+				tracked = slices.DeleteFunc(tracked, workspace.Sensitive)
+				files = workspace.SymbolFiles(probe, root, tracked, objective, input.Previous)
+			}
+		}
+	}
+	budget := 256
+	for _, file := range files {
+		if file != "" && len(file) <= budget && !workspace.Sensitive(file) {
+			input.ProjectFiles = append(input.ProjectFiles, file)
+			budget -= len(file)
+		}
+		if len(input.ProjectFiles) == 4 {
+			break
+		}
+	}
+	return input
+}
 
+func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models ModelOverride, objective, taskID, project string, previous *domain.Task, started time.Time) (kind string, complexity int, record *domain.Classification, err error) {
+	kind, complexity = localIntent(objective)
+	settings := cfg.Routing.Classifier.WithDefaults()
+	if settings.Mode == "" || settings.Mode == "off" {
+		return
+	}
+	input := classificationContext(ctx, project, objective, previous, *settings.WithContext)
+	used := 0
+	if previous != nil {
+		used, _ = ResourceCounts(previous)
+	}
 	baseline, _ := (classify.HeuristicClassifier{}).Classify(ctx, input)
 	record = &domain.Classification{Source: "heuristic", Profile: baseline}
+	applyProfile := func(profile domain.TaskProfile) {
+		if kind == "text" && !router.StandaloneText(objective) &&
+			!profile.RequiresEdit && profile.RequiresContext &&
+			(profile.Intent == domain.IntentRepositorySearch || profile.Intent == domain.IntentCodeAnalysis ||
+				profile.Intent == domain.IntentExplanation || profile.Intent == domain.IntentArchitecture) {
+			kind, complexity = repositorySearchKind, 1
+			record.Reason = "repository_context"
+		} else if hint, _ := executionHint(objective, kind, complexity); hint == domain.ExecutionDirect &&
+			profile.RequiresEdit && (profile.Complexity == domain.ComplexityHigh || profile.Complexity == domain.ComplexityExtreme ||
+			profile.Scope == domain.ScopeMultiModule || profile.Scope == domain.ScopeRepository || profile.Risk == "high") {
+			complexity = 3
+			record.Reason = "broader_edit_scope"
+		} else if record.Reason == "" {
+			record.Reason = "local_route_preserved"
+		}
+	}
+	applyProfile(baseline)
 	if settings.Mode == "heuristic" {
 		return
 	}
+	mode, review := executionHint(objective, kind, complexity)
+	requiredTurns := 1
+	if mode == domain.ExecutionDeep {
+		requiredTurns = 2
+		if review {
+			requiredTurns++
+		}
+	}
 	switch {
-	case strings.HasPrefix(strings.TrimSpace(objective), "/"),
+	case models.PlanOnly, kind == localChecksKind, strings.HasPrefix(strings.TrimSpace(objective), "/"),
 		cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto,
-		models.ChatGPT != "", models.Codex != "":
+		domain.IsAstra(models.ChatGPT), domain.IsAstra(models.Codex):
 		record.Reason = "explicit_route_or_command"
 		return
-	case settings.Mode == "hybrid" && (router.StandaloneText(objective) || baseline.RequiresContext):
+	case settings.Mode == "hybrid" && (router.StandaloneText(objective) || baseline.RequiresContext && !baseline.RequiresEdit):
 		record.Reason = "deterministic_route"
 		return
-	case cfg.Resources.MaxTurns > 0 && used+1 >= cfg.Resources.MaxTurns:
+	case cfg.Resources.MaxTurns > 0 && used+requiredTurns >= cfg.Resources.MaxTurns:
 		record.Reason = "reserved_execution_turn"
 		return
 	case !cfg.Resources.AllowsTransport("responses"):
@@ -94,6 +169,12 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 			return "", err
 		}
 		policy := cfg.Resources.Routing(cfg.Routing)
+		if settings.Model == "" || settings.Model == "auto" {
+			policy.AllowPremiumModels, policy.AllowPremiumFallback = false, false
+			if policy.EffortLimit() > domain.AutomaticEffortLevel("low") {
+				policy.MaxAutomaticReasoningEffort = "low"
+			}
+		}
 		var candidates []router.Candidate
 		for _, model := range listed {
 			if cfg.Resources.AllowsModel(model.ID) && !domain.IsAstra(model.ID) && !policy.Excluded(model.ID) &&
@@ -121,7 +202,7 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 		}
 		c := ranked[0]
 		record.Requested, record.Provider, record.Model, record.Effort = true, c.Name, c.Model.ID, c.Effort
-		response, err := p.Run(ctx, domain.Request{TaskID: uuid(), Role: "classifier", Model: c.Model.ID,
+		response, err := p.Run(ctx, domain.Request{TaskID: taskID, Role: "classifier", Model: c.Model.ID,
 			Effort: c.Effort, Prompt: prompt, OutputSchema: schema, MaxOutputTokens: settings.MaxOutputTokens}, func(domain.ProviderEvent) {})
 		record.Usage, record.TerminalEvent = response.Usage, response.TerminalEvent
 		if err != nil {
@@ -163,15 +244,7 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 		record.Reason = "provider_unavailable"
 	default:
 		record.Source, record.Profile = "llm", profile
-		if kind == "text" && !router.StandaloneText(objective) &&
-			!profile.RequiresEdit && profile.RequiresContext &&
-			(profile.Intent == domain.IntentRepositorySearch || profile.Intent == domain.IntentCodeAnalysis ||
-				profile.Intent == domain.IntentExplanation || profile.Intent == domain.IntentArchitecture) {
-			kind, complexity = repositorySearchKind, 1
-			record.Reason = "repository_context"
-		} else {
-			record.Reason = "local_route_preserved"
-		}
+		applyProfile(profile)
 	}
 	return
 }

@@ -235,7 +235,7 @@ func r13ReadLegacy(dir string) (r13Validation, error) {
 
 func (v *r13Validation) importLegacy(ctx context.Context, e Engine, repo string, cfg domain.Config) (domain.Task, error) {
 	s := v.lookup("S2")
-	task, err := e.newTask(ctx, repo, r13Objective, cfg)
+	task, err := e.newTask(ctx, repo, "", r13Objective, uuid(), cfg)
 	if err != nil {
 		return task, err
 	}

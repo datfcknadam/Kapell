@@ -1,0 +1,141 @@
+package workflow
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"kapell/internal/domain"
+	"kapell/internal/workspace"
+)
+
+func TestNativeFirstPlansFromPinnedSnapshot(t *testing.T) {
+	e, _ := setup(t)
+	repo, err := r13Fixture(t.Context(), e.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := domain.Config{
+		ContextBytes: 8192,
+		Routing:      domain.RoutingPolicy{NativeFirst: true},
+		Checks:       [][]string{{"git", "diff", "--check"}},
+	}
+	withoutChecks := cfg
+	withoutChecks.Checks = nil
+	if _, err := e.NewAuto(t.Context(), repo, "Fix Clamp in value.go.", withoutChecks, ModelOverride{}); err == nil ||
+		!strings.Contains(err.Error(), "code changes require configured local checks") {
+		t.Fatalf("native-first without checks: %v", err)
+	}
+	dirty := filepath.Join(repo, "value.go")
+	if err := os.WriteFile(dirty, []byte("user work outside task"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, objective string
+		mode, want      domain.ExecutionMode
+		max             int
+		why             string
+	}{
+		{name: "text", objective: "Reply with exactly OK", want: domain.ExecutionFast},
+		{name: "local", objective: "Fix Clamp in value.go.", want: domain.ExecutionNative},
+		{name: "unknown", objective: "Fix NoSuchFunction in value.go.", want: domain.ExecutionDirect, why: "no unambiguous"},
+		{name: "budget", objective: "Fix Clamp in value.go.", want: domain.ExecutionDirect, max: 1250, why: "required context"},
+		{name: "dependency", objective: "Fix Clamp in value.go and update dependencies.", want: domain.ExecutionDirect, why: "dependency changes"},
+		{name: "protected", objective: "Fix Clamp in value.go and change .env secrets.", want: domain.ExecutionDirect, why: "protected path"},
+		{name: "deep", objective: "Implement a migration for Clamp in value.go.", want: domain.ExecutionDeep},
+		{name: "explicit", objective: "Fix Clamp in value.go.", mode: domain.ExecutionDirect, want: domain.ExecutionDirect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cfg
+			if tc.max > 0 {
+				c.Native = &domain.NativeConfig{}
+				c.Native.Context.Max = tc.max
+			}
+			turn, err := ExplainRoute(t.Context(), repo, tc.objective, c, tc.mode)
+			if err != nil || turn.Mode != tc.want {
+				t.Fatalf("route=%+v err=%v", turn, err)
+			}
+			if tc.why != "" && (turn.Eligibility == nil || !strings.Contains(strings.Join(turn.Eligibility.Reasons, " "), tc.why)) {
+				t.Fatalf("missing rejection %q: %+v", tc.why, turn.Eligibility)
+			}
+			task, err := e.NewAuto(t.Context(), repo, tc.objective, c, ModelOverride{Mode: tc.mode})
+			if err != nil || len(task.Attempts) != 0 || task.Turns[0].Mode != tc.want {
+				t.Fatalf("prepared task differs from explanation: %s (%v)", fmt.Sprint(task.Turns), err)
+			}
+			if tc.want == domain.ExecutionNative && (task.Native == nil || task.Turns[0].Eligibility == nil || !task.Turns[0].Eligibility.ContextComplete) {
+				t.Fatalf("missing native state or eligibility: %+v", task)
+			}
+		})
+	}
+	current, err := os.ReadFile(dirty)
+	if err != nil || string(current) != "user work outside task" {
+		t.Fatalf("user checkout changed: %q, %v", current, err)
+	}
+	trees, err := workspace.Git(t.Context(), repo, "worktree", "list", "--porcelain")
+	if err != nil || strings.Count(trees, "worktree ") != 1 {
+		t.Fatalf("probe leaked worktrees: %q, %v", trees, err)
+	}
+}
+
+func TestValidationNormalizesCodexWithoutProvider(t *testing.T) {
+	e, _ := setup(t)
+	repo, err := r13Fixture(t.Context(), e.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{NormalizeGo: true}, Checks: [][]string{{"git", "diff", "--check"}}}
+	task, err := e.NewAuto(t.Context(), repo, "Fix Clamp in value.go.", cfg, ModelOverride{Mode: domain.ExecutionDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = workspace.Prepare(t.Context(), task.Repo, task.Revision, task.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	edited := filepath.Join(task.Worktree, "value.go")
+	const unformatted = "package fixture\nfunc Clamp(n int)int{return max(0,n)}\n"
+	if err = os.WriteFile(edited, []byte(unformatted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := checks(t.Context(), &task, task.Config.Workflow[1])
+	if !result.Passed || result.Normalization == nil || len(result.Normalization.FormattedFiles) != 1 ||
+		!strings.Contains(result.Normalization.OriginalDiff, "int{return") ||
+		!strings.Contains(result.Normalization.NormalizedDiff, "int { return") || len(task.Attempts) != 0 {
+		t.Fatalf("deterministic validation: %+v", result)
+	}
+}
+
+func TestNativeFirstExecutesOnlySIWC(t *testing.T) {
+	e, _ := setup(t)
+	repo, err := r13Fixture(t.Context(), e.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{NativeFirst: true, NormalizeGo: true},
+		Checks: [][]string{{"git", "diff", "--check"}}}
+	calls := 0
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		p := testPlanProvider{caps: domain.Capabilities{QuotaGroup: "chatgpt-plan-responses"}, models: []domain.Model{{ID: nativeModel}},
+			run: func(req domain.Request) (domain.Response, error) {
+				calls++
+				return domain.Response{Text: nativePatch(nativeFix), Model: nativeModel, Effort: nativeEffort}, nil
+			}}
+		return map[string]domain.Provider{chatGPTPlan: p}, nil
+	}
+	task, err := e.NewAuto(t.Context(), repo, "Fix Clamp in value.go.", cfg, ModelOverride{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = e.Run(t.Context(), task.ID, Options{})
+	if err != nil || task.State != "completed" || calls != 1 || len(task.Attempts) != 1 || task.Attempts[0].Provider != chatGPTPlan ||
+		task.Attempts[0].PromptBudget == nil || task.Attempts[0].PromptBudget.SerializedBytes == 0 || task.Results[1].Normalization == nil {
+		t.Fatalf("native-first execution: state %s, calls %d, attempts %+v, error %v", task.State, calls, task.Attempts, err)
+	}
+	if _, err = e.Run(t.Context(), task.ID, Options{NativeEscalate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatal("completed task invoked a provider")
+	}
+}

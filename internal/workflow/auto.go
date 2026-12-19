@@ -14,9 +14,10 @@ import (
 )
 
 type ModelOverride struct {
-	Mode    domain.ExecutionMode
-	ChatGPT string
-	Codex   string
+	Mode     domain.ExecutionMode
+	ChatGPT  string
+	Codex    string
+	PlanOnly bool
 }
 
 // NewAuto selects only the stages needed by the current request.
@@ -35,6 +36,17 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	if err := cfg.Resources.Validate(); err != nil {
 		return domain.Task{}, err
 	}
+	if cfg.Execution == domain.ExecutionNative || activeNativeFirst(cfg) {
+		nativeCfg := domain.NativeConfig{}
+		if cfg.Native != nil {
+			nativeCfg = *cfg.Native
+		}
+		nativeCfg = nativeCfg.Defaults()
+		if err := nativeCfg.Validate(); err != nil {
+			return domain.Task{}, err
+		}
+		cfg.Native = &nativeCfg
+	}
 	if err := cfg.Execution.Validate(); err != nil {
 		return domain.Task{}, err
 	}
@@ -42,23 +54,18 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 		return domain.Task{}, err
 	}
 	started := time.Now()
-	kind, complexity, record, err := e.classifyTurn(ctx, cfg, models, objective, nil, started)
+	id := uuid()
+	kind, complexity, record, err := e.classifyTurn(ctx, cfg, models, objective, id, repo, nil, started)
 	if err != nil {
 		return domain.Task{}, err
 	}
 	mode, _ := executionHint(objective, kind, complexity)
 	var root, revision string
-	if mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast {
+	if cfg.Execution == domain.ExecutionLocal || (mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) || repositoryRead(kind) {
 		root, revision, err = workspace.Locate(ctx, repo)
 		if err != nil {
-			return domain.Task{}, err
-		}
-	}
-	if record != nil && record.Reason == "repository_context" {
-		root, revision, err = workspace.Locate(ctx, repo)
-		if err != nil {
-			if ctx.Err() != nil {
-				return domain.Task{}, ctx.Err()
+			if ctx.Err() != nil || record == nil || kind != repositorySearchKind {
+				return domain.Task{}, err
 			}
 			kind, complexity = router.Intent(objective)
 			record.Reason = "repository_unavailable"
@@ -70,14 +77,17 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	}
 	turn.Classification = record
 	cfg.Workflow = steps
-	if root != "" || (turn.Mode == domain.ExecutionFast && repositoryRead(kind)) {
-		t, err := e.newTask(ctx, repo, objective, cfg)
+	if root != "" {
+		t, err := e.newTask(ctx, root, revision, objective, id, cfg)
 		if err != nil {
 			return t, err
 		}
 		t.Turns = []domain.Turn{turn}
 		if record != nil && record.Requested {
 			t.ExecutionStarted = started
+		}
+		if turn.Mode == domain.ExecutionNative {
+			t.Native = &domain.NativeState{}
 		}
 		t.RepoHint = t.Repo
 		return e.createAuto(t, turn.Kind, complexity)
@@ -92,7 +102,6 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	if err != nil {
 		return domain.Task{}, err
 	}
-	id := uuid()
 	t := domain.Task{ID: id, RepoHint: repo, Config: cfg, State: "pending", Created: time.Now(),
 		Results: map[int]domain.Result{}, Handoff: domain.Handoff{TaskID: id, Objective: objective}}
 	t.Turns = []domain.Turn{turn}
@@ -132,7 +141,7 @@ func autoPolicy(cfg domain.Config) (domain.Config, error) {
 }
 
 func autoSteps(objective string, models ModelOverride) (string, int, []domain.Step) {
-	kind, complexity := router.Intent(objective)
+	kind, complexity := localIntent(objective)
 	mode, review := executionHint(objective, kind, complexity)
 	if mode == domain.ExecutionDeep {
 		complexity = max(3, complexity)
@@ -151,6 +160,17 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if models.Mode != "" {
 		cfg.Execution = models.Mode
 	}
+	if cfg.Execution == domain.ExecutionNative || activeNativeFirst(cfg) {
+		nativeCfg := domain.NativeConfig{}
+		if cfg.Native != nil {
+			nativeCfg = *cfg.Native
+		}
+		nativeCfg = nativeCfg.Defaults()
+		if err := nativeCfg.Validate(); err != nil {
+			return err
+		}
+		cfg.Native = &nativeCfg
+	}
 	if err := cfg.Execution.Validate(); err != nil {
 		return err
 	}
@@ -158,7 +178,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if started.IsZero() {
 		started = time.Now()
 	}
-	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t, started)
+	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, t.RepoHint, t, started)
 	if err != nil {
 		return err
 	}
@@ -173,7 +193,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if record == nil || record.Reason != "repository_context" {
+			if record == nil || kind != repositorySearchKind {
 				return err
 			}
 			kind, score = router.Intent(objective)
@@ -188,7 +208,19 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	var nextNative *domain.NativeState
+	if turn.Mode == domain.ExecutionNative {
+		nextNative = &domain.NativeState{}
+		if t.FinalFingerprint != "" {
+			nextNative.InitialFingerprint, nextNative.Fingerprint = t.FinalFingerprint, t.FinalFingerprint
+		}
+	}
 	if root != "" && t.Worktree == "" {
+		selfHosting, err := workspace.IsKapell(ctx, root, revision)
+		if err != nil {
+			return err
+		}
+		t.SelfHosting = selfHosting
 		t.Repo, t.Revision, t.Worktree = root, revision, filepath.Join(e.Dir, "worktrees", t.ID)
 	}
 	turn.Classification = record
@@ -196,11 +228,16 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		t.ExecutionStarted = started
 	}
 	turn.Start = len(t.Config.Workflow)
+	if previous := currentTurn(t); previous != nil {
+		previous.Native = t.Native
+	}
+	t.Native, t.Config.Native = nextNative, cfg.Native
 	t.Turns = append(t.Turns, turn)
 	t.Config.Workflow = append(t.Config.Workflow, steps...)
 	t.Kind, t.Complexity = turn.Kind, complexity
 	t.Handoff.Objective = objective
 	t.State, t.Message = "pending", ""
+	t.FinishedAt, t.FinalFingerprint, t.ChangedFileCount = time.Time{}, "", nil
 	e.log(t, fmt.Sprintf("automatic workflow: %s, complexity %d", kind, complexity))
 	return nil
 }

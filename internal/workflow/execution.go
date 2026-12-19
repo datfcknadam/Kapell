@@ -9,12 +9,22 @@ import (
 	"strings"
 
 	"kapell/internal/domain"
+	"kapell/internal/router"
 	"kapell/internal/workspace"
 )
 
 const repositorySearchKind = string(domain.IntentRepositorySearch)
+const localChecksKind = "local_checks"
 
 var pathToken = regexp.MustCompile(`[[:alnum:]_./-]+`)
+
+func localIntent(objective string) (string, int) {
+	switch strings.ToLower(strings.TrimSpace(objective)) {
+	case "run configured checks", "запусти настроенные проверки":
+		return localChecksKind, 1
+	}
+	return router.Intent(objective)
+}
 
 func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg domain.Config, models ModelOverride, kind string, complexity int) (domain.Turn, int, []domain.Step, error) {
 	hint, review := executionHint(objective, kind, complexity)
@@ -27,12 +37,14 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		if cfg.Execution == domain.ExecutionFast && hint != domain.ExecutionFast {
 			return turn, 0, nil, fmt.Errorf("fast mode cannot modify files")
 		}
-		if cfg.Execution != domain.ExecutionFast && hint == domain.ExecutionFast {
+		if cfg.Execution != domain.ExecutionLocal && cfg.Execution != domain.ExecutionFast && hint == domain.ExecutionFast {
 			return turn, 0, nil, fmt.Errorf("%s mode requires a code-change objective", cfg.Execution)
 		}
 	} else {
 		turn.ScopeCheck = hint == domain.ExecutionDirect
 		switch hint {
+		case domain.ExecutionLocal:
+			turn.Reason = "configured local checks only"
 		case domain.ExecutionFast:
 			turn.Reason = "single read-only response"
 		case domain.ExecutionDirect:
@@ -40,6 +52,28 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		case domain.ExecutionDeep:
 			turn.Reason = "objective describes a broad or high-risk change"
 		}
+	}
+	if turn.Mode == domain.ExecutionLocal {
+		if len(cfg.Checks) == 0 {
+			return turn, 0, nil, fmt.Errorf("local mode requires configured checks")
+		}
+		turn.Kind = localChecksKind
+		return turn, complexity, executionSteps(turn.Mode, turn.Kind, false, models), nil
+	}
+	if turn.Mode == domain.ExecutionNative {
+		if cfg.Native.Enabled != nil && !*cfg.Native.Enabled {
+			return turn, 0, nil, fmt.Errorf("native mode is disabled by configuration")
+		}
+		if hint == domain.ExecutionDeep {
+			return turn, 0, nil, fmt.Errorf("native requires a localized code change; use direct or deep")
+		}
+		if models.ChatGPT != "" && models.ChatGPT != nativeModel || models.Codex != "" && models.Codex != nativeModel {
+			return turn, 0, nil, fmt.Errorf("native currently uses %s with low effort", nativeModel)
+		}
+		if cfg.Routing.Excluded(nativeModel) {
+			return turn, 0, nil, fmt.Errorf("native model %s is excluded by routing policy", nativeModel)
+		}
+		turn.WriteModel = nativeModel
 	}
 	if turn.Mode != domain.ExecutionFast {
 		if len(cfg.Checks) == 0 {
@@ -50,7 +84,25 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 			if err != nil {
 				return turn, 0, nil, err
 			}
+			if activeNativeFirst(cfg) {
+				if hint == domain.ExecutionDeep || objectivelyDeep(review, files, objective) {
+					turn.Mode, turn.Reason = domain.ExecutionDeep, "cross-component or high-risk change needs deliberate review"
+					turn.ScopeCheck = false
+				} else {
+					eligibility := nativeEligibility(ctx, repo, revision, objective, cfg, files, models)
+					turn.Eligibility = &eligibility
+					if eligibility.Eligible {
+						turn.Mode, turn.WriteModel, turn.Reason = domain.ExecutionNative, nativeModel, "native-first eligibility passed"
+						turn.ScopeCheck = false
+					} else {
+						turn.Mode, turn.Reason = domain.ExecutionDirect, "native-first eligibility rejected: "+strings.Join(eligibility.Reasons, "; ")
+					}
+				}
+			}
 			turn.ScopeFiles, turn.ScopeComponents = len(files), componentCount(files)
+			if turn.Mode == domain.ExecutionNative && (turn.ScopeComponents > 1 || turn.ScopeFiles > cfg.Native.Execution.Files) {
+				return turn, 0, nil, fmt.Errorf("requested paths exceed the native change scope")
+			}
 			if turn.ScopeCheck && (turn.ScopeFiles >= 3 || turn.ScopeComponents > 1) {
 				turn.Mode, turn.ScopeCheck = domain.ExecutionDeep, false
 				turn.Reason = fmt.Sprintf("Git matched %d requested files in %d components", turn.ScopeFiles, turn.ScopeComponents)
@@ -66,6 +118,8 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 
 func executionHint(objective, kind string, complexity int) (mode domain.ExecutionMode, review bool) {
 	switch kind {
+	case localChecksKind:
+		return domain.ExecutionLocal, false
 	case "text", repositorySearchKind, "architecture", "research", "planning", "summarization", "classification", "code_review":
 		return domain.ExecutionFast, false
 	}
@@ -87,11 +141,17 @@ func executionSteps(mode domain.ExecutionMode, kind string, review bool, models 
 	test := domain.Step{Role: "tester", Provider: "local"}
 	fix, final := write("fixer"), test
 	fix.Condition, final.Condition = "validation_failed", "on_repair"
+	if mode == domain.ExecutionLocal {
+		return []domain.Step{test}
+	}
 	if mode == domain.ExecutionFast {
 		if kind == "code_review" {
 			return []domain.Step{read("reviewer")}
 		}
 		return []domain.Step{read("analyst")}
+	}
+	if mode == domain.ExecutionNative {
+		return []domain.Step{{Role: "implementer", Provider: "auto", Model: nativeModel, Attempts: 1}, test}
 	}
 	if mode == domain.ExecutionDirect {
 		if kind == "compilation" {

@@ -10,7 +10,7 @@ import (
 	"kapell/internal/domain"
 )
 
-const valid = `{"intent":"repository_search","complexity":"trivial","scope":"single_symbol","requires_edit":false,"requires_context":true}`
+const valid = `{"intent":"repository_search","complexity":"trivial","scope":"single_symbol","requires_edit":false,"requires_context":true,"risk":"low","capabilities":["read"]}`
 
 func TestTaskProfileValidation(t *testing.T) {
 	profile, err := parse(valid)

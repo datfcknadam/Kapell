@@ -131,6 +131,7 @@ func (m *conversation) completionSummary() string {
 		fmt.Fprintf(&b, "  %d changed files · lines N/A\n", len(t.Handoff.ChangedFiles))
 	}
 	fmt.Fprintln(&b, m.theme.heading.Render("Verification"))
+	undone := len(t.Decisions) > 0 && t.Decisions[len(t.Decisions)-1].Turn == len(t.Turns) && t.Decisions[len(t.Decisions)-1].Outcome == "undone"
 	// Use the latest recorded tester stage for this turn, even if a prior
 	// validation passed. A later write invalidates an earlier tester result.
 	start := 0
@@ -138,7 +139,7 @@ func (m *conversation) completionSummary() string {
 		start = t.Turns[len(t.Turns)-1].Start
 	}
 	verified := false
-	for i := len(t.Config.Workflow) - 1; i >= max(0, start); i-- {
+	for i := len(t.Config.Workflow) - 1; !undone && i >= max(0, start); i-- {
 		r, ok := t.Results[i]
 		if !ok || r.Skipped {
 			continue
@@ -167,7 +168,9 @@ func (m *conversation) completionSummary() string {
 		verified = true
 		break
 	}
-	if !verified {
+	if undone {
+		fmt.Fprintln(&b, "  Previous checks apply to the archived worktree")
+	} else if !verified {
 		fmt.Fprintln(&b, "  Checks not run for the final changes")
 	}
 	if t.Worktree != "" {
@@ -178,6 +181,14 @@ func (m *conversation) completionSummary() string {
 			}
 		}
 		fmt.Fprintln(&b, "  Changes retained in task worktree · /diff")
+	}
+	if n := len(t.Decisions); n > 0 && t.Decisions[n-1].Turn == len(t.Turns) {
+		fmt.Fprintln(&b, "  Result "+safeText(t.Decisions[n-1].Outcome))
+		if undone {
+			fmt.Fprintln(&b, "  Archived worktree: "+safeText(t.Decisions[n-1].ArchivedWorktree))
+		}
+	} else if t.Worktree != "" && t.State == "completed" {
+		fmt.Fprintln(&b, "  Review changes with /diff · /accept · /reject · /undo")
 	}
 	fmt.Fprintln(&b, m.theme.heading.Render("Resources"))
 	if !t.ExecutionStarted.IsZero() {
@@ -190,6 +201,9 @@ func (m *conversation) completionSummary() string {
 }
 
 func taskEndedAt(t domain.Task) time.Time {
+	if !t.FinishedAt.IsZero() {
+		return t.FinishedAt
+	}
 	end := t.ExecutionStarted
 	for _, a := range t.Attempts {
 		end = maxTime(end, a.Started.Add(time.Duration(a.DurationMS)*time.Millisecond))

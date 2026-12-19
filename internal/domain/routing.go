@@ -15,6 +15,8 @@ type RoutingPolicy struct {
 	ExcludedModelPatterns       []string         `yaml:"excluded_model_patterns,omitempty" json:"excluded_model_patterns,omitempty"`
 	PreferredModels             []string         `yaml:"preferred_models,omitempty" json:"preferred_models"`
 	MaxAutomaticReasoningEffort string           `yaml:"max_automatic_reasoning_effort,omitempty" json:"max_automatic_reasoning_effort,omitempty"`
+	NativeFirst                 bool             `yaml:"native_first,omitempty" json:"native_first,omitempty"`
+	NormalizeGo                 bool             `yaml:"normalize_go,omitempty" json:"normalize_go,omitempty"`
 }
 
 type BenchmarkPolicy struct {

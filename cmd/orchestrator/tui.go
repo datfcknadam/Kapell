@@ -24,7 +24,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R20.0.6-rc"
+var version = "R20.1-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -158,7 +158,10 @@ func nextHeartbeat() tea.Cmd {
 	return tea.Tick(time.Second, func(at time.Time) tea.Msg { return heartbeat(at) })
 }
 
-type diffResult struct{ taskID, text string }
+type diffResult struct {
+	taskID, text, fingerprint string
+	turns                     int
+}
 type sessionsResult struct {
 	tasks []domain.Task
 	err   error
@@ -190,7 +193,10 @@ type conversation struct {
 	conversationFollowing                bool
 	recoveryChoice, recoveryConfirm      int
 	verifying                            bool
+	reviewing                            bool
 	changeSummary                        string
+	reviewTaskID, reviewFingerprint      string
+	reviewTurn                           int
 	explicit                             bool
 	task                                 domain.Task
 	editor                               textarea.Model
@@ -229,6 +235,10 @@ var palette = []struct{ name, explanation string }{
 	{"/sessions", "Open a saved conversation"},
 	{"/tasks", "Open the task list"},
 	{"/resume", "Retry or continue saved work"},
+	{"/escalate", "Authorize a pending Native to Codex handoff"},
+	{"/accept", "Record acceptance of the reviewed result"},
+	{"/reject", "Record rejection of a terminal result"},
+	{"/undo", "Archive changes and restore a clean task worktree"},
 	{"/cancel", "Stop active work"},
 	{"/status", "Show connection and task status"},
 	{"/route", "Explain the selected route"},
@@ -355,9 +365,10 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case diffResult:
-		if m.panel == "/diff" && msg.taskID == m.task.ID {
+		if m.panel == "/diff" && msg.taskID == m.task.ID && msg.turns == len(m.task.Turns) {
 			m.contentDirty = true
 			m.details = msg.text
+			m.reviewTaskID, m.reviewFingerprint, m.reviewTurn = msg.taskID, msg.fingerprint, msg.turns
 		}
 	case changeSummaryResult:
 		if msg.taskID == m.task.ID && msg.turns == len(m.task.Turns) && m.updates == nil {
@@ -369,6 +380,18 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.contentDirty = true
 		m.details = msg.text
 		m.openPanel("/verification")
+	case reviewResultMessage:
+		m.verifying, m.reviewing = false, false
+		m.contentDirty = true
+		if msg.err != nil {
+			m.notice = friendly(msg.err.Error())
+		} else if m.task.ID == msg.task.ID {
+			m.task = msg.task
+			m.notice = "Result " + msg.outcome
+			if msg.outcome == "undone" {
+				m.changeSummary = ""
+			}
+		}
 	case editorResult:
 		if msg.err != nil {
 			m.notice = friendly(msg.err.Error())
@@ -456,6 +479,12 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.approval != nil {
 			return m.finish(m.approvalKey(msg))
+		}
+		if m.panel == "/escalate" && !m.paletteOpen && !msg.Paste {
+			switch key {
+			case "up", "down", "enter":
+				return m.finish(m.nativeHandoffKey(key))
+			}
 		}
 		if m.settings != nil && key != "ctrl+c" {
 			return m.finish(m.settingsKey(msg))
@@ -680,6 +709,10 @@ func (m *conversation) start(prompt string, resume bool) tea.Cmd {
 		m.openPanel("/recovery")
 		return nil
 	}
+	if resume && m.nativeHandoffPending() {
+		m.openNativeHandoff()
+		return nil
+	}
 	return m.startWithOptions(prompt, resume, workflow.Options{}, false)
 }
 
@@ -866,6 +899,10 @@ func (m *conversation) command(name string) tea.Cmd {
 		}
 	case "/resume":
 		return m.start("", true)
+	case "/escalate":
+		m.openNativeHandoff()
+	case "/accept", "/reject", "/undo":
+		return m.reviewResult(name)
 	case "/cancel":
 		if m.cancel != nil {
 			m.stopRun()
@@ -888,12 +925,19 @@ func (m *conversation) command(name string) tea.Cmd {
 		return func() tea.Msg {
 			snap, err := workspace.Changes(ctx, task.Worktree, task.Revision, true)
 			if err != nil {
-				return diffResult{task.ID, friendly(err.Error())}
+				return diffResult{taskID: task.ID, text: friendly(err.Error()), turns: len(task.Turns)}
+			}
+			var details strings.Builder
+			fmt.Fprintf(&details, "Worktree: %s\nBase: %s\nFingerprint: %s\n", task.Worktree, task.Revision, snap.Fingerprint)
+			for _, file := range snap.Files {
+				fmt.Fprintf(&details, "  %s\n", file)
 			}
 			if snap.Diff == "" {
-				return diffResult{task.ID, "No changes to display."}
+				details.WriteString("\nNo changes to display.")
+			} else {
+				details.WriteString("\n" + snap.Diff)
 			}
-			return diffResult{task.ID, snap.Diff}
+			return diffResult{taskID: task.ID, text: details.String(), fingerprint: snap.Fingerprint, turns: len(task.Turns)}
 		}
 	case "/editor":
 		return m.externalEditor()

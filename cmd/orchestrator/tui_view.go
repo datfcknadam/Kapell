@@ -162,6 +162,9 @@ func (m *conversation) chrome(width int) []string {
 	}
 	if m.verifying {
 		activity, detail = "Running local verification", "Partial result remains pending"
+		if m.reviewing {
+			activity, detail = "Recording task result", "Retained changes remain available"
+		}
 	}
 	if m.notice != "" && m.updates != nil && !m.cancelling && m.notice != "Understanding request" {
 		detail = m.notice + " · " + detail
@@ -176,7 +179,10 @@ func (m *conversation) chrome(width int) []string {
 	if m.panel == "/recovery" {
 		footer = "↑↓ Navigate · Enter select · Esc history · /limits edit task limits"
 	}
-	if m.panel != "" && m.panel != "/recovery" {
+	if m.panel == "/escalate" {
+		footer = "↑↓ Navigate · Enter select · Esc history · /limits edit task limits"
+	}
+	if m.panel != "" && m.panel != "/recovery" && m.panel != "/escalate" {
 		footer = "Esc conversation · Wheel / PgUp / PgDn scroll · Ctrl+P commands"
 	}
 	if m.panel == "/workspace" {
@@ -266,6 +272,8 @@ func (m *conversation) content() string {
 		return safeText(m.details)
 	case "/recovery":
 		return m.recoveryContent()
+	case "/escalate":
+		return m.nativeHandoffContent()
 	case "/config", "/limits":
 		return m.settingsContent()
 	case "/workspace":
@@ -284,6 +292,12 @@ func (m *conversation) content() string {
 		if len(t.Turns) > 0 {
 			turn := t.Turns[len(t.Turns)-1]
 			fmt.Fprintln(&b, safeText(turn.Reason))
+			if turn.Classification != nil {
+				fmt.Fprintf(&b, "Classification · %s · %s · %s\n", turn.Classification.Source, turn.Classification.Profile.Intent, turn.Classification.Reason)
+			}
+			if turn.Eligibility != nil && !turn.Eligibility.Eligible {
+				fmt.Fprintln(&b, "Native eligibility · "+safeText(strings.Join(turn.Eligibility.Reasons, "; ")))
+			}
 		}
 		for _, a := range t.Attempts {
 			fmt.Fprintf(&b, "%s · %s · %s · effort %s · %s\n", a.Provider, a.Transport, a.Model, a.Effort, a.Status)
@@ -477,6 +491,9 @@ func routeSummary(t domain.Task) string {
 	}
 	turn := t.Turns[len(t.Turns)-1]
 	route := fmt.Sprintf("%s · Complexity %d · %s", turn.Kind, t.Complexity, turn.Mode)
+	if turn.Mode == domain.ExecutionNative && t.Native != nil && t.Native.Escalated {
+		route += " → Codex"
+	}
 	if len(t.Attempts) > 0 {
 		route += " · " + t.Attempts[len(t.Attempts)-1].Provider
 	}

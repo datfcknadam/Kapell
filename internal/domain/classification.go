@@ -6,6 +6,7 @@ import (
 )
 
 type ClassifierConfig struct {
+	WithContext     *bool         `yaml:"with_context,omitempty" json:"with_context,omitempty"`
 	Mode            string        `yaml:"mode,omitempty" json:"mode,omitempty"`
 	Model           string        `yaml:"model,omitempty" json:"model,omitempty"`
 	MaxInputTokens  int           `yaml:"max_input_tokens,omitempty" json:"max_input_tokens,omitempty"`
@@ -31,6 +32,10 @@ func (c ClassifierConfig) Validate() error {
 }
 
 func (c ClassifierConfig) WithDefaults() ClassifierConfig {
+	if c.WithContext == nil {
+		enabled := true
+		c.WithContext = &enabled
+	}
 	if c.MaxInputTokens == 0 {
 		c.MaxInputTokens = 1500
 	}
@@ -83,6 +88,8 @@ type TaskProfile struct {
 	Scope           Scope      `json:"scope"`
 	RequiresEdit    bool       `json:"requires_edit"`
 	RequiresContext bool       `json:"requires_context"`
+	Risk            string     `json:"risk,omitempty"`
+	Capabilities    []string   `json:"capabilities"`
 }
 
 type Classification struct {

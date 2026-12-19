@@ -49,6 +49,7 @@ type ProviderConfig struct {
 }
 
 type Config struct {
+	Native         *NativeConfig             `yaml:"native,omitempty" json:"native,omitempty"`
 	ApprovalPolicy string                    `yaml:"approval_policy,omitempty" json:"approval_policy,omitempty"`
 	Execution      ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
 	Resources      ResourceBudget            `yaml:"resources,omitempty" json:"resources,omitempty"`
@@ -66,6 +67,11 @@ type Config struct {
 func (c Config) Validate() error {
 	if c.ApprovalPolicy != "" && c.ApprovalPolicy != "never" && c.ApprovalPolicy != "on-request" {
 		return fmt.Errorf("approval_policy must be never or on-request")
+	}
+	if c.Native != nil {
+		if err := c.Native.Validate(); err != nil {
+			return err
+		}
 	}
 	if err := c.Execution.Validate(); err != nil {
 		return err
@@ -148,17 +154,19 @@ type Exchange struct {
 }
 
 type Turn struct {
-	Classification  *Classification `json:"classification,omitempty"`
-	ReviewModel     string          `json:"review_model,omitempty"`
-	WriteModel      string          `json:"write_model,omitempty"`
-	Mode            ExecutionMode   `json:"execution_mode,omitempty"`
-	ScopeFiles      int             `json:"scope_files,omitempty"`
-	ScopeComponents int             `json:"scope_components,omitempty"`
-	ScopeCheck      bool            `json:"scope_check,omitempty"`
-	Reason          string          `json:"route_reason,omitempty"`
-	Start           int             `json:"start"`
-	Objective       string          `json:"objective"`
-	Kind            string          `json:"kind"`
+	Native          *NativeState       `json:"native,omitempty"`
+	Classification  *Classification    `json:"classification,omitempty"`
+	ReviewModel     string             `json:"review_model,omitempty"`
+	WriteModel      string             `json:"write_model,omitempty"`
+	Mode            ExecutionMode      `json:"execution_mode,omitempty"`
+	ScopeFiles      int                `json:"scope_files,omitempty"`
+	ScopeComponents int                `json:"scope_components,omitempty"`
+	ScopeCheck      bool               `json:"scope_check,omitempty"`
+	Reason          string             `json:"route_reason,omitempty"`
+	Start           int                `json:"start"`
+	Objective       string             `json:"objective"`
+	Kind            string             `json:"kind"`
+	Eligibility     *NativeEligibility `json:"native_eligibility,omitempty"`
 }
 
 type Handoff struct {
@@ -179,6 +187,7 @@ type Handoff struct {
 }
 
 type Usage struct {
+	ToolCalls       *int64   `json:"observed_tool_calls,omitempty"`
 	ModelResponses  *int64   `json:"model_responses,omitempty"`
 	UsageUpdates    *int64   `json:"usage_updates,omitempty"`
 	Scope           string   `json:"scope,omitempty"`
@@ -192,48 +201,53 @@ type Usage struct {
 }
 
 type Attempt struct {
-	ApprovalPolicy    string         `json:"approval_policy,omitempty"`
-	Activity          *ProviderEvent `json:"activity,omitempty"`
-	LastProviderEvent time.Time      `json:"last_provider_event,omitzero"`
-	ToolCalls         int            `json:"tool_calls,omitempty"`
-	ToolActive        bool           `json:"tool_active,omitempty"`
-	Context           *ContextUsage  `json:"context,omitempty"`
-	RuntimeFiles      []string       `json:"runtime_files,omitempty"`
-	Validation        *bool          `json:"validation_passed,omitempty"`
-	Kind              string         `json:"kind,omitempty"`
-	Authorization     string         `json:"authorization,omitempty"`
-	TerminalEvent     string         `json:"terminal_event,omitempty"`
-	QuotaBefore       *Quota         `json:"quota_before,omitempty"`
-	QuotaAfter        *Quota         `json:"quota_after,omitempty"`
-	ReportedEffort    string         `json:"reported_effort,omitempty"`
-	ReportedModel     string         `json:"reported_model,omitempty"`
-	Transport         string         `json:"transport,omitempty"`
-	SessionReused     bool           `json:"session_reused"`
-	ContextBytes      int            `json:"context_bytes,omitempty"`
-	Reservation       int64          `json:"reserved_microusd,omitempty"`
-	Feedback          string         `json:"feedback,omitempty"`
-	Step              int            `json:"step"`
-	Provider          string         `json:"provider"`
-	Model             string         `json:"model"`
-	Effort            string         `json:"effort,omitempty"`
-	Reason            string         `json:"reason"`
-	Session           string         `json:"session,omitempty"`
-	Status            string         `json:"status"`
-	Started           time.Time      `json:"started"`
-	DurationMS        int64          `json:"duration_ms"`
-	Usage             Usage          `json:"usage"`
-	Before            string         `json:"before,omitempty"`
-	After             string         `json:"after,omitempty"`
-	Failure           string         `json:"failure,omitempty"`
+	FailureKind       string              `json:"failure_kind,omitempty"`
+	Runtime           string              `json:"runtime,omitempty"`
+	PromptBudget      *NativePromptBudget `json:"prompt_budget,omitempty"`
+	EstimatedInput    int                 `json:"estimated_input_tokens,omitempty"`
+	ApprovalPolicy    string              `json:"approval_policy,omitempty"`
+	Activity          *ProviderEvent      `json:"activity,omitempty"`
+	LastProviderEvent time.Time           `json:"last_provider_event,omitzero"`
+	ToolCalls         int                 `json:"tool_calls,omitempty"`
+	ToolActive        bool                `json:"tool_active,omitempty"`
+	Context           *ContextUsage       `json:"context,omitempty"`
+	RuntimeFiles      []string            `json:"runtime_files,omitempty"`
+	Validation        *bool               `json:"validation_passed,omitempty"`
+	Kind              string              `json:"kind,omitempty"`
+	Authorization     string              `json:"authorization,omitempty"`
+	TerminalEvent     string              `json:"terminal_event,omitempty"`
+	QuotaBefore       *Quota              `json:"quota_before,omitempty"`
+	QuotaAfter        *Quota              `json:"quota_after,omitempty"`
+	ReportedEffort    string              `json:"reported_effort,omitempty"`
+	ReportedModel     string              `json:"reported_model,omitempty"`
+	Transport         string              `json:"transport,omitempty"`
+	SessionReused     bool                `json:"session_reused"`
+	ContextBytes      int                 `json:"context_bytes,omitempty"`
+	Reservation       int64               `json:"reserved_microusd,omitempty"`
+	Feedback          string              `json:"feedback,omitempty"`
+	Step              int                 `json:"step"`
+	Provider          string              `json:"provider"`
+	Model             string              `json:"model"`
+	Effort            string              `json:"effort,omitempty"`
+	Reason            string              `json:"reason"`
+	Session           string              `json:"session,omitempty"`
+	Status            string              `json:"status"`
+	Started           time.Time           `json:"started"`
+	DurationMS        int64               `json:"duration_ms"`
+	Usage             Usage               `json:"usage"`
+	Before            string              `json:"before,omitempty"`
+	After             string              `json:"after,omitempty"`
+	Failure           string              `json:"failure,omitempty"`
 }
 
 type Result struct {
-	CheckFailure string `json:"check_failure,omitempty"`
-	DurationMS   int64  `json:"duration_ms,omitempty"`
-	Skipped      bool   `json:"skipped,omitempty"`
-	Fingerprint  string `json:"fingerprint,omitempty"`
-	Text         string `json:"text,omitempty"`
-	Passed       bool   `json:"passed"`
+	Normalization *Normalization `json:"normalization,omitempty"`
+	CheckFailure  string         `json:"check_failure,omitempty"`
+	DurationMS    int64          `json:"duration_ms,omitempty"`
+	Skipped       bool           `json:"skipped,omitempty"`
+	Fingerprint   string         `json:"fingerprint,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	Passed        bool           `json:"passed"`
 }
 
 type Event struct {
@@ -243,28 +257,51 @@ type Event struct {
 	Message string    `json:"message"`
 }
 
+type ReviewDecision struct {
+	ArchivedWorktree string    `json:"archived_worktree,omitempty"`
+	Outcome          string    `json:"outcome"`
+	At               time.Time `json:"at"`
+	Fingerprint      string    `json:"fingerprint,omitempty"`
+	Turn             int       `json:"turn"`
+}
+
+type SelfTestRun struct {
+	Digest      string    `json:"sha256"`
+	Fingerprint string    `json:"fingerprint"`
+	At          time.Time `json:"at"`
+	DurationMS  int64     `json:"duration_ms"`
+	Passed      bool      `json:"passed"`
+}
+
 type Task struct {
-	ExecutionStarted time.Time      `json:"execution_started_at,omitzero"`
-	Escalations      []Escalation   `json:"escalations,omitempty"`
-	Automatic        bool           `json:"automatic,omitempty"`
-	RepoHint         string         `json:"repo_hint,omitempty"`
-	Turns            []Turn         `json:"turns,omitempty"`
-	ID               string         `json:"id"`
-	State            string         `json:"state"`
-	Repo             string         `json:"repo"`
-	Revision         string         `json:"revision"`
-	Worktree         string         `json:"worktree"`
-	Kind             string         `json:"kind"`
-	Complexity       int            `json:"complexity"`
-	Config           Config         `json:"config"`
-	Handoff          Handoff        `json:"handoff"`
-	Results          map[int]Result `json:"results"`
-	Attempts         []Attempt      `json:"attempts"`
-	Events           []Event        `json:"events"`
-	PendingPrompt    string         `json:"pending_prompt,omitempty"`
-	PendingStep      int            `json:"pending_step,omitempty"`
-	Message          string         `json:"message,omitempty"`
-	Created          time.Time      `json:"created"`
+	Native           *NativeState     `json:"native,omitempty"`
+	SelfTests        []SelfTestRun    `json:"self_tests,omitempty"`
+	SelfHosting      bool             `json:"self_hosting,omitempty"`
+	ChangedFileCount *int             `json:"changed_file_count,omitempty"`
+	FinalFingerprint string           `json:"final_fingerprint,omitempty"`
+	FinishedAt       time.Time        `json:"finished_at,omitzero"`
+	Decisions        []ReviewDecision `json:"decisions,omitempty"`
+	ExecutionStarted time.Time        `json:"execution_started_at,omitzero"`
+	Escalations      []Escalation     `json:"escalations,omitempty"`
+	Automatic        bool             `json:"automatic,omitempty"`
+	RepoHint         string           `json:"repo_hint,omitempty"`
+	Turns            []Turn           `json:"turns,omitempty"`
+	ID               string           `json:"id"`
+	State            string           `json:"state"`
+	Repo             string           `json:"repo"`
+	Revision         string           `json:"revision"`
+	Worktree         string           `json:"worktree"`
+	Kind             string           `json:"kind"`
+	Complexity       int              `json:"complexity"`
+	Config           Config           `json:"config"`
+	Handoff          Handoff          `json:"handoff"`
+	Results          map[int]Result   `json:"results"`
+	Attempts         []Attempt        `json:"attempts"`
+	Events           []Event          `json:"events"`
+	PendingPrompt    string           `json:"pending_prompt,omitempty"`
+	PendingStep      int              `json:"pending_step,omitempty"`
+	Message          string           `json:"message,omitempty"`
+	Created          time.Time        `json:"created"`
 }
 
 func (t Task) Terminal() bool {
@@ -341,6 +378,7 @@ type ProviderEvent struct {
 }
 
 type Response struct {
+	ID                           string
 	Authorization, TerminalEvent string
 	Text, Session, Model, Effort string
 	Usage                        Usage
@@ -357,6 +395,10 @@ type Provider interface {
 type UnavailableError struct{ Reason string }
 
 func (e UnavailableError) Error() string { return e.Reason }
+
+type RuntimeError struct{ Kind, Reason string }
+
+func (e RuntimeError) Error() string { return e.Reason }
 
 const SubscriptionQuota = "chatgpt-subscription"
 

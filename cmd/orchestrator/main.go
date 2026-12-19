@@ -94,7 +94,7 @@ func command() *cobra.Command {
 				return err
 			}
 			var task domain.Task
-			if !explicit || runMode != "" || cfg.Execution != "" {
+			if !explicit || runMode != "" || cfg.Execution != "" || cfg.Routing.NativeFirst {
 				task, err = e.NewAuto(cmd.Context(), repo, args[0], cfg, workflow.ModelOverride{Mode: domain.ExecutionMode(runMode)})
 			} else {
 				task, err = e.New(cmd.Context(), repo, args[0], cfg)
@@ -106,10 +106,10 @@ func command() *cobra.Command {
 			return runTask(cmd, e, task.ID, workflow.Options{})
 		})}
 	run.Flags().StringVar(&repo, "repo", ".", "target Git repository")
-	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, fast, direct, deep")
+	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
 	root.AddCommand(run)
-	root.AddCommand(autoCommand(state, policy))
-	root.AddCommand(inspectCommand(state))
+	root.AddCommand(autoCommand(state, policy), routeCommand(policy), statsCommand(state))
+	root.AddCommand(inspectCommand(state), reviewCommand(state), selfCommand(state, func() string { return dir }))
 	var askModel string
 	ask := &cobra.Command{Use: "ask <prompt>", Short: "Run a text request directly through your ChatGPT plan", Args: cobra.ExactArgs(1),
 		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {
@@ -160,6 +160,7 @@ func command() *cobra.Command {
 			}
 			return runTask(cmd, e, args[0], opts)
 		})}
+	resume.Flags().BoolVar(&opts.NativeEscalate, "native-escalate", false, "authorize Codex using the existing native handoff and remaining budget")
 	resume.Flags().BoolVar(&opts.AcceptInterrupted, "accept-interrupted", false, "inspect and accept the current worktree for validation")
 	resume.Flags().BoolVar(&opts.RetryInterrupted, "retry-interrupted", false, "inspect the worktree and authorize retrying the pending write")
 	resume.Flags().Int64Var(&opts.Budget, "budget-microusd", 0, "raise the budget of a task with paid access already authorized")
@@ -305,6 +306,13 @@ func summary(t domain.Task) map[string]any {
 	}
 	if len(t.Escalations) > 0 {
 		report["escalations"] = t.Escalations
+	}
+	report["kind"], report["changed_files"] = t.Kind, t.ChangedFileCount
+	if !t.FinishedAt.IsZero() && !t.ExecutionStarted.IsZero() {
+		report["elapsed_ms"] = t.FinishedAt.Sub(t.ExecutionStarted).Milliseconds()
+	}
+	if len(t.Decisions) > 0 {
+		report["decisions"] = t.Decisions
 	}
 	return report
 }
@@ -548,6 +556,36 @@ func (m metrics) add(a domain.Attempt, manual bool) metrics {
 	return m
 }
 
+func taskMetrics(t domain.Task) (total metrics) {
+	for _, turn := range t.Turns {
+		if c := turn.Classification; c != nil && c.Requested {
+			total = total.add(classifierAttempt(c), false)
+		}
+		if turn.Native != nil {
+			total.Repairs += turn.Native.Repairs
+		}
+	}
+	if t.Native != nil {
+		total.Repairs += t.Native.Repairs
+	}
+	for _, a := range t.Attempts {
+		manual := t.Config.Providers[a.Provider].Kind == "chatgpt"
+		total = total.add(a, manual)
+		if a.Step >= 0 && a.Step < len(t.Config.Workflow) && t.Config.Workflow[a.Step].Role == "fixer" && a.Status != "not_started" && !manual {
+			total.Repairs++
+		}
+	}
+	return total
+}
+
+func classifierAttempt(c *domain.Classification) domain.Attempt {
+	a := domain.Attempt{DurationMS: c.LatencyMS, Usage: c.Usage}
+	if c.Source == "llm" {
+		a.Status = "succeeded"
+	}
+	return a
+}
+
 func sum[T ~int64 | ~float64](a, b *T) *T {
 	if a == nil {
 		return b
@@ -588,10 +626,7 @@ func usageCommand(state stateCommand) *cobra.Command {
 					if c == nil || !c.Requested {
 						continue
 					}
-					a := domain.Attempt{DurationMS: c.LatencyMS, Usage: c.Usage}
-					if c.Source == "llm" {
-						a.Status = "succeeded"
-					}
+					a := classifierAttempt(c)
 					model := c.Provider + "/" + c.Model
 					totals = totals.add(a, false)
 					byProvider[c.Provider] = byProvider[c.Provider].add(a, false)

@@ -51,6 +51,12 @@ func ResourceCounts(t *domain.Task) (turns, repairs int) {
 		if turn.Classification != nil && turn.Classification.Requested {
 			turns++
 		}
+		if turn.Native != nil {
+			repairs += turn.Native.Repairs
+		}
+	}
+	if t.Native != nil {
+		repairs += t.Native.Repairs
 	}
 	for _, a := range t.Attempts {
 		if a.Status == "not_started" || t.Config.Providers[a.Provider].Kind == "chatgpt" {

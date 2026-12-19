@@ -9,14 +9,16 @@ type ExecutionMode string
 
 const (
 	ExecutionAuto   ExecutionMode = "auto"
+	ExecutionLocal  ExecutionMode = "local"
 	ExecutionFast   ExecutionMode = "fast"
+	ExecutionNative ExecutionMode = "native"
 	ExecutionDirect ExecutionMode = "direct"
 	ExecutionDeep   ExecutionMode = "deep"
 )
 
 func (m ExecutionMode) Validate() error {
 	switch m {
-	case "", ExecutionAuto, ExecutionFast, ExecutionDirect, ExecutionDeep:
+	case "", ExecutionAuto, ExecutionLocal, ExecutionFast, ExecutionNative, ExecutionDirect, ExecutionDeep:
 		return nil
 	default:
 		return fmt.Errorf("unknown execution mode %q", m)

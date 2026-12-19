@@ -13,11 +13,8 @@ import (
 func (m *conversation) writeStage(b *strings.Builder, t domain.Task, step int, turn domain.Turn) {
 	stage := t.Config.Workflow[step]
 	result, hasResult := t.Results[step]
-	if hasResult && result.Skipped {
-		return
-	}
 	if stage.Role == "tester" {
-		if hasResult {
+		if hasResult && !result.Skipped {
 			label := m.theme.success.Render("✓ Local checks passed")
 			if !result.Passed {
 				label = m.theme.failure.Render("! Local checks failed")
@@ -69,6 +66,25 @@ func (m *conversation) writeStage(b *strings.Builder, t domain.Task, step int, t
 				fmt.Fprintln(b, m.theme.muted.Render("  • "+safeText(operation)))
 			}
 		}
+		if turn.Mode == domain.ExecutionNative {
+			state := turn.Native
+			if state == nil && step == t.Turns[len(t.Turns)-1].Start {
+				state = t.Native
+			}
+			if state != nil {
+				for _, diagnostic := range state.Diagnostics {
+					if diagnostic.Attempt == i+1 {
+						fmt.Fprintln(b, m.theme.muted.Render(safeText("Native · "+diagnostic.Action+" · "+diagnostic.Outcome)))
+						if diagnostic.Reason != "" {
+							fmt.Fprintln(b, safeText(diagnostic.Reason))
+						}
+						for _, operation := range diagnostic.Operations {
+							fmt.Fprintln(b, m.theme.muted.Render("  • "+safeText(operation)))
+						}
+					}
+				}
+			}
+		}
 		if a.Status == "running" && a.ToolActive && a.Activity != nil && a.Activity.Operation != "" {
 			operation := a.Activity.Operation
 			if len(a.Activity.Files) > 0 {
@@ -84,7 +100,7 @@ func (m *conversation) writeStage(b *strings.Builder, t domain.Task, step int, t
 		}
 		fmt.Fprintln(b)
 	}
-	if hasResult && result.Text != "" && !resultShown {
+	if hasResult && !result.Skipped && result.Text != "" && !resultShown {
 		if !shown {
 			fmt.Fprintln(b, m.theme.heading.Render("Kapell"), m.theme.muted.Render(string(turn.Mode)))
 		}

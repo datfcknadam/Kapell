@@ -31,7 +31,9 @@ func (f settingField) choices() []string {
 	case "resources.max_effort":
 		return []string{"", "none", "minimal", "low", "medium", "high"}
 	case "execution_mode":
-		return []string{"", string(domain.ExecutionAuto), string(domain.ExecutionFast), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
+		return []string{"", string(domain.ExecutionAuto), string(domain.ExecutionLocal), string(domain.ExecutionFast), string(domain.ExecutionNative), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
+	case "routing.native_first":
+		return []string{"true", "false"}
 	case "routing.policy":
 		return []string{"", "economy", "balanced", "quality"}
 	case "routing.classifier.mode":
@@ -119,7 +121,8 @@ func (m *conversation) openSettings(task bool) tea.Cmd {
 		}
 		form.fields = append(resourceFields(cfg.Resources, false),
 			settingField{"approval_policy", "Action approvals", cfg.ApprovalPolicy, "on-request in TUI (default) / never", false},
-			settingField{"execution_mode", "Execution mode", string(cfg.Execution), "auto / fast / direct / deep", false},
+			settingField{"execution_mode", "Execution mode", string(cfg.Execution), "auto / local / fast / native / direct / deep", false},
+			settingField{"routing.native_first", "Native-first", strconv.FormatBool(cfg.Routing.NativeFirst), "try native for eligible local edits", false},
 			settingField{"routing.policy", "Routing policy", cfg.Routing.Policy, "economy / balanced / quality", false},
 			settingField{"routing.classifier.mode", "Classifier", cfg.Routing.Classifier.Mode, "off / heuristic / llm / hybrid; blank uses default", false},
 			settingField{"context_bytes", "Context bytes", strconv.Itoa(cfg.ContextBytes), "4096–262144 bytes", true},
@@ -436,6 +439,12 @@ func setSetting(doc *yaml.Node, field settingField) error {
 		}
 		if i == len(path)-1 {
 			tag, text := "!!str", field.value
+			if field.path == "routing.native_first" {
+				if _, err := strconv.ParseBool(text); err != nil {
+					return err
+				}
+				tag = "!!bool"
+			}
 			if field.number {
 				if text == "" && key == "max_repairs" {
 					tag, text = "!!null", "null"

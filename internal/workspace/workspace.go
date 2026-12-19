@@ -79,14 +79,30 @@ func Git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 func git(ctx context.Context, dir string, limit int, args ...string) (string, error) {
+	return gitInput(ctx, dir, limit, nil, args...)
+}
+
+func GitInput(ctx context.Context, dir string, input io.Reader, args ...string) (string, error) {
+	return gitInput(ctx, dir, 8192, input, args...)
+}
+
+func gitInput(ctx context.Context, dir string, limit int, input io.Reader, args ...string) (string, error) {
 	base := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never", "-c", "color.ui=false"}
 	cmd := Command(ctx, "git", append(base, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(Env(false), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0")
 	out := bounded{remaining: limit}
-	cmd.Stdout = &out
+	cmd.Stdout, cmd.Stdin = &out, input
+	var stderr bounded
+	if input != nil {
+		stderr.remaining = 1024
+		cmd.Stderr = &stderr
+	}
 	err := cmd.Run()
 	if err != nil {
+		if stderr.buf.Len() > 0 {
+			return "", fmt.Errorf("git %s: %w: %s", args[0], err, Clean(stderr.buf.String()))
+		}
 		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}
 	if out.truncated {
@@ -173,6 +189,7 @@ func Relevant(ctx context.Context, dir string) ([]string, error) {
 }
 
 type Snapshot struct {
+	FileCount   int
 	Fingerprint string
 	Digests     map[string]string
 	Files       []string
@@ -192,6 +209,7 @@ func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot
 	files := append(paths(changed), paths(untracked)...)
 	slices.Sort(files)
 	files = slices.Compact(files)
+	snap.FileCount = len(files)
 	status, err := Git(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
 		return snap, err

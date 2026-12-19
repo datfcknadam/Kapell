@@ -396,7 +396,7 @@ func (v *r13Validation) run(ctx context.Context, e Engine, repo string, plan, co
 			task, err = v.importLegacy(ctx, e, repo, cfg)
 		} else if s.TaskID == "" || err != nil && len(s.Calls) == 0 {
 			var initial domain.Task
-			initial, err = e.newTask(ctx, repo, r13Objective, cfg)
+			initial, err = e.newTask(ctx, repo, "", r13Objective, uuid(), cfg)
 			if err == nil {
 				if s.TaskID == "" {
 					s.TaskID = initial.ID
