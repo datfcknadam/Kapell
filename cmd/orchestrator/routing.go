@@ -8,7 +8,7 @@ import (
 	"kapell/internal/workflow"
 )
 
-func routeCommand(policy func() string) *cobra.Command {
+func routeCommand(policy func() string, state stateCommand) *cobra.Command {
 	route := &cobra.Command{Use: "route", Short: "Inspect local routing decisions"}
 	var repo, mode string
 	explain := &cobra.Command{Use: "explain <objective>", Args: cobra.ExactArgs(1),
@@ -29,6 +29,27 @@ func routeCommand(policy func() string) *cobra.Command {
 	explain.Flags().StringVar(&repo, "repo", ".", "target Git repository")
 	explain.Flags().StringVar(&mode, "mode", "", "optional explicit execution mode")
 	route.AddCommand(explain)
+	route.AddCommand(&cobra.Command{Use: "evidence <task-id>", Short: "Inspect comparable first-pass model observations for a saved task", Args: cobra.ExactArgs(1),
+		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {
+			task, err := e.Store.Get(args[0])
+			if err != nil {
+				return err
+			}
+			if len(task.Attempts) == 0 {
+				return printJSON(cmd.OutOrStdout(), map[string]any{"eligible": false, "reason": "no provider attempt recorded"})
+			}
+			a := task.Attempts[0]
+			cohort, eligible := domain.SavedFirstPassCohort(&task)
+			if !eligible {
+				return printJSON(cmd.OutOrStdout(), map[string]any{"eligible": false, "reason": "outside comparable first-pass Fast or Direct workload", "decision": a.Reason})
+			}
+			history, err := e.Store.AdaptiveHistory(task.ID, cohort)
+			if err != nil {
+				return err
+			}
+			return printJSON(cmd.OutOrStdout(), map[string]any{"eligible": true, "cohort": cohort, "observations": history,
+				"adaptive_enabled": task.Config.Routing.AdaptiveEnabled(), "decision": a.Reason, "history_excludes": task.ID})
+		})})
 	return route
 }
 

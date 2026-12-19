@@ -653,7 +653,7 @@ func TestSettingsEnumSelection(t *testing.T) {
 		t.Fatal(m.settings.error)
 	}
 	cfg, err := readConfig(m.policy)
-	if err != nil || cfg.Execution != domain.ExecutionAuto || cfg.Resources.MaxEffort != "none" || cfg.Routing.Policy != "economy" || cfg.Routing.Classifier.Mode != "off" {
+	if err != nil || cfg.Execution != domain.ExecutionAuto || cfg.Resources.MaxEffort != "none" || cfg.Routing.Policy != "economy" || cfg.Routing.Classifier.Mode != "off" || cfg.Routing.AdaptiveEnabled() {
 		t.Fatalf("enum values not saved: %+v %v", cfg, err)
 	}
 }

@@ -1007,13 +1007,15 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		}
 		return job, "failed", nil
 	}
-	history, err := e.Store.History(t.ID)
-	if err != nil {
-		return job, "", err
-	}
 	stats := map[string]storage.ModelStats{}
-	for _, m := range history {
-		stats[m.Provider+"\x00"+m.Model+"\x00"+m.Transport+"\x00"+m.Kind] = m
+	if !t.Automatic {
+		history, err := e.Store.History(t.ID)
+		if err != nil {
+			return job, "", err
+		}
+		for _, m := range history {
+			stats[m.Provider+"\x00"+m.Model+"\x00"+m.Transport+"\x00"+m.Kind] = m
+		}
 	}
 	var candidates []router.Candidate
 	quotaBefore := make(map[string]domain.Quota)
@@ -1152,7 +1154,10 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			}
 			transport := providerTransport(t.Config.Providers[name])
 			past := stats[name+"\x00"+model.ID+"\x00"+transport+"\x00"+kind]
-			score := router.EvidenceScore(past.Success, past.Failure, past.Tokens)
+			var score int64
+			if !t.Automatic {
+				score = router.EvidenceScore(past.Success, past.Failure, past.Tokens)
+			}
 			if model.LatencyMS == 0 {
 				model.LatencyMS = past.LatencyMS
 			}
@@ -1213,10 +1218,22 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			break
 		}
 	}
+	decision := ""
+	cohort, comparable := domain.FirstPassCohort(t, i, len(prompt))
+	if comparable && policy.AdaptiveEnabled() && step.Model == "" && retry == 0 && len(t.Attempts) == 0 {
+		history, err := e.Store.AdaptiveHistory(t.ID, cohort)
+		if err != nil {
+			return job, "", err
+		}
+		chosen, decision = router.Adapt(ranked, policy, history)
+	}
 	key := chosen.Name + "\x00" + chosen.Model.ID
 	effort := chosen.Effort
 	past := stats[chosen.Name+"\x00"+chosen.Model.ID+"\x00"+chosen.Transport+"\x00"+kind]
-	reason := modelReason(chosen.Name, chosen.Model.ID, kind, len(prompt), effort, step.Model, past)
+	reason := modelReason(chosen.Name, chosen.Model.ID, kind, len(prompt), effort, step.Model, past, t.Automatic)
+	if decision != "" {
+		reason += "; " + decision
+	}
 	for j := len(t.Attempts) - 1; j >= 0; j-- {
 		last := t.Attempts[j]
 		if last.Step != i {
@@ -1251,6 +1268,9 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	q := quotaBefore[chosen.Name]
 	runtime := providerRuntime{id: t.Config.Providers[chosen.Name].Kind + "/" + transport, provider: registry[chosen.Name]}
 	a := domain.Attempt{Kind: kind, Runtime: runtime.ID(), QuotaBefore: &q, Step: i, Transport: transport, ApprovalPolicy: approvalPolicy, SessionReused: session != "", Reservation: chosen.Reservation, Provider: chosen.Name, Model: chosen.Model.ID, Effort: effort, Reason: reason, Started: time.Now(), Status: "running", Before: before, ContextBytes: len(prompt)}
+	if comparable && len(t.Attempts) == 0 && !a.SessionReused {
+		a.RoutingCohort = &cohort
+	}
 	e.log(t, reason)
 	t.Attempts = append(t.Attempts, a)
 	return stageJob{Attempt: len(t.Attempts) - 1, Provider: registry[chosen.Name], Runtime: runtime, Timeout: timeout(step, t.Config.Resources), Request: domain.Request{

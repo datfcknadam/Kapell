@@ -8,6 +8,7 @@ import (
 )
 
 type RoutingPolicy struct {
+	Adaptive                    *bool            `yaml:"adaptive,omitempty" json:"adaptive,omitempty"`
 	Classifier                  ClassifierConfig `yaml:"classifier,omitempty" json:"classifier,omitzero"`
 	Policy                      string           `yaml:"policy,omitempty" json:"policy,omitempty"`
 	AllowPremiumModels          bool             `yaml:"allow_premium_models,omitempty" json:"allow_premium_models,omitempty"`
@@ -17,6 +18,10 @@ type RoutingPolicy struct {
 	MaxAutomaticReasoningEffort string           `yaml:"max_automatic_reasoning_effort,omitempty" json:"max_automatic_reasoning_effort,omitempty"`
 	NativeFirst                 bool             `yaml:"native_first,omitempty" json:"native_first,omitempty"`
 	NormalizeGo                 bool             `yaml:"normalize_go,omitempty" json:"normalize_go,omitempty"`
+}
+
+func (p RoutingPolicy) AdaptiveEnabled() bool {
+	return p.Adaptive == nil || *p.Adaptive
 }
 
 type BenchmarkPolicy struct {

@@ -6,7 +6,7 @@ import (
 	"kapell/internal/storage"
 )
 
-func modelReason(provider, model, kind string, bytes int, effort, override string, stats storage.ModelStats) string {
+func modelReason(provider, model, kind string, bytes int, effort, override string, stats storage.ModelStats, automatic bool) string {
 	if effort == "" {
 		effort = "provider default"
 	}
@@ -14,6 +14,10 @@ func modelReason(provider, model, kind string, bytes int, effort, override strin
 	if override != "" {
 		source = "explicit override checked against catalog"
 	}
-	return fmt.Sprintf("%s/%s for %s (%s, context=%d bytes, effort=%s, comparable history: %d succeeded, %d failed, %d ms, %d tokens; 0 averages can mean unavailable)",
-		provider, model, kind, source, bytes, effort, stats.Success, stats.Failure, stats.LatencyMS, stats.Tokens)
+	reason := fmt.Sprintf("%s/%s for %s (%s, context=%d bytes, effort=%s)", provider, model, kind, source, bytes, effort)
+	if !automatic {
+		reason += fmt.Sprintf("; stage history: %d succeeded, %d failed, %d ms, %d tokens; 0 averages can mean unavailable",
+			stats.Success, stats.Failure, stats.LatencyMS, stats.Tokens)
+	}
+	return reason
 }

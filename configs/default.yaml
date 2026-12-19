@@ -7,6 +7,7 @@ resources:
   max_seconds: 900
 routing:
   policy: economy
+  adaptive: true
   native_first: true
   classifier:
     mode: hybrid

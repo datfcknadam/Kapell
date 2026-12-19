@@ -29,6 +29,7 @@ type convergenceLedger struct {
 	file      *os.File
 	max, used int
 	stopped   string
+	models    []string
 }
 
 func (l *convergenceLedger) write(row any) error {
@@ -69,7 +70,11 @@ func (p convergenceProvider) Run(ctx context.Context, req domain.Request, emit f
 		l.mu.Unlock()
 		return domain.Response{}, domain.UnavailableError{Reason: "authorized benchmark budget stopped"}
 	}
-	if !domain.NamedModel(req.Model) || domain.IsAstra(req.Model) || req.Model != nativeModel {
+	permitted := l.models
+	if len(permitted) == 0 {
+		permitted = []string{nativeModel}
+	}
+	if !domain.NamedModel(req.Model) || domain.IsAstra(req.Model) || !slices.Contains(permitted, req.Model) {
 		l.mu.Unlock()
 		return domain.Response{}, domain.UnavailableError{Reason: "benchmark model excluded"}
 	}

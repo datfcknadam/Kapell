@@ -108,7 +108,7 @@ func command() *cobra.Command {
 	run.Flags().StringVar(&repo, "repo", ".", "target Git repository")
 	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
 	root.AddCommand(run)
-	root.AddCommand(autoCommand(state, policy), routeCommand(policy), statsCommand(state))
+	root.AddCommand(autoCommand(state, policy), routeCommand(policy, state), statsCommand(state))
 	root.AddCommand(inspectCommand(state), reviewCommand(state), selfCommand(state, func() string { return dir }))
 	var askModel string
 	ask := &cobra.Command{Use: "ask <prompt>", Short: "Run a text request directly through your ChatGPT plan", Args: cobra.ExactArgs(1),

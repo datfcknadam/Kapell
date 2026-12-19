@@ -13,7 +13,7 @@
 - R20.0.x — TUI и UX.
 - R20.1 — Runtime Convergence.
 - R21 — Context Engine, локальный интеллектуальный отбор контекста.
-- R22 — Adaptive Decision Engine, выбор моделей по измерениям.
+- R22 — Adaptive Decision Engine, выбор моделей по проверенным наблюдениям (реализовано в `main`).
 - R23 — Multi-agent, параллельное исполнение.
 - R24 — Claude Code, MCP, Skills, SDK.
 - R25 — Production Release.

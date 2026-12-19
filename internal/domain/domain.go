@@ -201,6 +201,7 @@ type Usage struct {
 }
 
 type Attempt struct {
+	RoutingCohort     *ModelCohort        `json:"routing_cohort,omitempty"`
 	FailureKind       string              `json:"failure_kind,omitempty"`
 	Runtime           string              `json:"runtime,omitempty"`
 	PromptBudget      *NativePromptBudget `json:"prompt_budget,omitempty"`
