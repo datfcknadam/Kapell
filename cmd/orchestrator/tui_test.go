@@ -597,9 +597,6 @@ func TestClearAndResumeTerminalConversation(t *testing.T) {
 	m := newConversation(t.Context(), workflow.Engine{}, "/project")
 	m.task = domain.Task{ID: "failed-task", State: "failed", Automatic: true}
 	m.editor.SetValue("next request")
-	if cmd := m.start(m.editor.Value(), false); cmd != nil || !strings.Contains(m.notice, "/new") {
-		t.Fatal("failed task accepted a follow-up", m.notice)
-	}
 	if cmd := m.command("/resume"); cmd != nil || !strings.Contains(m.notice, "failed") {
 		t.Fatal("terminal task resume did not explain failure", m.notice)
 	}
@@ -618,6 +615,127 @@ func TestClearAndResumeTerminalConversation(t *testing.T) {
 	m.command("/clear")
 	if m.task.ID != "active" || m.editor.Value() != "draft" {
 		t.Fatal("clear discarded active work")
+	}
+}
+
+func TestTerminalConversationSendsNewTask(t *testing.T) {
+	for _, state := range []string{"failed", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			root := t.TempDir()
+			repo := filepath.Join(root, "repo")
+			if err := os.Mkdir(repo, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base"}} {
+				if _, err := workspace.Git(t.Context(), repo, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store, err := storage.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			previous := domain.Task{ID: "previous", State: state, Repo: repo, Automatic: true, Turns: []domain.Turn{{Objective: "Previous task"}}}
+			if err := store.Create(&previous); err != nil {
+				t.Fatal(err)
+			}
+			m := newConversation(t.Context(), workflow.Engine{Dir: root, Store: store}, repo)
+			m.policy = filepath.Join(root, "config.yaml")
+			m.explicit = true
+			const config = `execution_mode: local
+context_bytes: 65536
+routing:
+  classifier:
+    mode: off
+providers:
+  mock:
+    kind: mock
+workflow:
+  - role: tester
+    provider: local
+checks:
+  - [git, diff, --check]
+`
+			if err := os.WriteFile(m.policy, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			prompt := "Run configured checks\n" + strings.Repeat("### Новая задача\n", 200)
+			if err := saveDraft(m.draftPath(), prompt); err != nil {
+				t.Fatal(err)
+			}
+			m.task, _ = store.Get(previous.ID)
+			m.loadDraft()
+			if !strings.Contains(m.screen(), "Enter new conversation") || m.editor.Value() != prompt {
+				t.Fatal("failed to restore the previous conversation and draft")
+			}
+			_, wait := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if wait == nil || m.editor.Value() != "" || m.submitted != prompt {
+				t.Fatal("terminal task blocked the new request")
+			}
+			m.work.Wait()
+			update := wait().(runUpdate)
+			if !update.done || update.err != nil || !update.saved || update.task.ID == previous.ID || update.task.State != "completed" {
+				t.Fatalf("new task was not completed: state=%s id=%s err=%v", update.task.State, update.task.ID, update.err)
+			}
+			m.Update(update)
+			m.work.Wait()
+			if m.editor.Value() != "" || m.submitted != "" || m.task.ID != update.task.ID || len(m.task.Turns) != 1 || m.task.Turns[0].Objective != prompt {
+				t.Fatal("new conversation did not replace the completed submission")
+			}
+			old, err := store.Get(previous.ID)
+			if err != nil || old.State != state || len(old.Turns) != 1 || old.Turns[0].Objective != "Previous task" {
+				t.Fatal("previous conversation was modified", old.State, err)
+			}
+		})
+	}
+}
+
+func TestWholeDraftEditingAndPersistence(t *testing.T) {
+	root := t.TempDir()
+	engine := workflow.Engine{Dir: root}
+	const project = "/project"
+	prompt := strings.Repeat("Строка длинного черновика 🚀\n", 500)
+	m := newConversation(t.Context(), engine, project)
+	if err := saveDraft(m.draftPath(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	m.loadDraft()
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if !m.draftSelected || !strings.Contains(m.View(), "Draft selected") || !strings.Contains(m.View(), "\x1b[7m") {
+		t.Fatal("entire draft was not visibly selected")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(strings.Repeat("x\n", 10000))})
+	if !m.draftSelected || m.editor.Value() != prompt {
+		t.Fatal("oversized paste discarded the selected draft")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.draftSelected || m.editor.Value() != prompt {
+		t.Fatal("escape did not preserve the draft")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.work.Wait()
+	if m.editor.Value() != "" || m.draftSelected || m.draftRevision == 0 {
+		t.Fatal("whole draft was not cleared")
+	}
+	reopened := newConversation(t.Context(), engine, project)
+	reopened.loadDraft()
+	if reopened.editor.Value() != "" {
+		t.Fatal("cleared draft returned after reopening")
+	}
+	reopened.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(prompt)})
+	reopened.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	reopened.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("replacement\nтекст")})
+	if reopened.editor.Value() != "replacement\nтекст" || reopened.draftSelected {
+		t.Fatal("paste did not replace selection", reopened.editor.Value())
+	}
+	reopened.task = domain.Task{ID: "active", State: "implementing"}
+	reopened.submitted = "already submitted request"
+	reopened.updates = &runMailbox{}
+	reopened.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	if reopened.editor.Value() != "" || reopened.task.ID != "active" || reopened.submitted != "already submitted request" {
+		t.Fatal("clearing the next draft affected active work")
 	}
 }
 

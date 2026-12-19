@@ -25,6 +25,7 @@ func profileLabel(cfg domain.Config) string {
 }
 
 func (m *conversation) openPanel(name string) {
+	m.draftSelected = false
 	if m.panel == "" {
 		m.conversationOffset = m.history.YOffset
 	}
@@ -75,8 +76,10 @@ func (m *conversation) paletteLines(width int) []string {
 
 func (m *conversation) layout() {
 	width := max(4, m.width-2)
-	if m.editor.Width() != width {
+	resized := false
+	if before := m.editor.Width(); before != width {
 		m.editor.SetWidth(width)
+		resized = m.editor.Width() != before
 	}
 	editorLimit := min(8, max(1, m.height/4))
 	rows := 0
@@ -95,6 +98,11 @@ func (m *conversation) layout() {
 	}
 	if height > 0 && m.approval == nil && m.editor.Height() != height {
 		m.editor.SetHeight(height)
+		resized = true
+	}
+	if resized && m.editor.Value() != "" {
+		_ = m.editor.View()
+		m.editor, _ = m.editor.Update(nil)
 	}
 	// Header, activity, composer and footer use the same row count here and in View.
 	offset := m.history.YOffset
@@ -169,12 +177,15 @@ func (m *conversation) chrome(width int) []string {
 	if m.notice != "" && m.updates != nil && !m.cancelling && m.notice != "Understanding request" {
 		detail = m.notice + " · " + detail
 	}
-	footer := "Enter send · Alt+Enter newline · Drag copy · Wheel history · / commands"
+	footer := "Enter send · Ctrl+A select all · Ctrl+U clear · Alt+Enter newline · / commands"
+	if m.task.ID != "" && m.task.Terminal() && m.task.State != "completed" {
+		footer = "Enter new conversation · Ctrl+A select all · Ctrl+U clear · / commands"
+	}
 	if m.historySearch {
 		footer = "Prompt history · Ctrl+R older · Enter send · Esc close"
 	}
 	if m.updates != nil {
-		footer = "Draft · Enter waits for current task · Wheel/PgUp history · Ctrl+C interrupt"
+		footer = "Enter waits for current task · Ctrl+A all · Ctrl+U clear · Ctrl+C interrupt"
 	}
 	if m.panel == "/recovery" {
 		footer = "↑↓ Navigate · Enter select · Esc history · /limits edit task limits"
@@ -202,6 +213,9 @@ func (m *conversation) chrome(width int) []string {
 	}
 	if !m.history.AtBottom() && m.panel == "" {
 		footer = fmt.Sprintf("History %d%% · Wheel / PgDn newer · Ctrl+End latest", int(m.history.ScrollPercent()*100))
+	}
+	if m.draftSelected && m.panel == "" && !m.paletteOpen {
+		footer = "Draft selected · Backspace/Delete clear · Ctrl+C copy · Esc deselect"
 	}
 	if m.approval != nil {
 		activity, detail = "Waiting for your permission", m.approval.request.Kind+" · "+m.approval.request.Provider
@@ -237,7 +251,15 @@ func (m *conversation) screen() string {
 	if m.approval != nil {
 		rows = append(rows, m.approvalView(width))
 	} else if m.settings == nil {
-		rows = append(rows, m.editor.View())
+		view := m.editor.View()
+		if m.draftSelected {
+			selected := strings.Split(ansi.Strip(view), "\n")
+			for i, line := range selected {
+				selected[i] = "\x1b[7m" + line + "\x1b[0m"
+			}
+			view = strings.Join(selected, "\n")
+		}
+		rows = append(rows, view)
 	}
 	rows = append(rows, m.paletteLines(width)...)
 	rows = append(rows, fixed[6:]...)
@@ -264,7 +286,7 @@ func (m *conversation) content() string {
 	}
 	switch m.panel {
 	case "/help":
-		fmt.Fprintln(&b, "Enter send · Ctrl+J or Alt+Enter insert newline\nPaste inserts text · Ctrl+R search prompts · Ctrl+C stop or exit\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
+		fmt.Fprintln(&b, "Enter send (new conversation after failure or cancellation) · Ctrl+J / Alt+Enter newline\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
 		for _, c := range palette {
 			fmt.Fprintf(&b, "%s  %s\n", c.name, c.explanation)
 		}

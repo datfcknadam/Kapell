@@ -396,6 +396,66 @@ def run(binary, output):
         finally:
             term.close()
         assert next((state/"drafts").glob("*.txt")).read_text()=="Preserve my rejected draft: тест"
+        repo,state,config=repo_fixture(base/"failed-conversation","codex-success")
+        local_config="""execution_mode: local
+context_bytes: 16000
+routing:
+  classifier:
+    mode: off
+providers:
+  mock: {kind: mock}
+workflow:
+  - {role: tester, provider: local}
+checks:
+  - [sh, -c, 'exit 1']
+"""
+        config.write_text(local_config)
+        long_draft="## Proposed roadmap\n"+"строка длинного текста\n"*300+"draft-end-marker"
+        term=Terminal(binary,repo,state,config)
+        try:
+            term.expect("Enter send")
+            term.paste("Run configured checks")
+            term.send("\r")
+            term.expect("Execution failed")
+            failed_id=saved_task(state)["id"]
+            term.paste(long_draft)
+            term.expect("draft-end-marker")
+        finally:
+            term.close()
+        draft_path=next((state/"drafts").glob("*.txt"))
+        assert draft_path.read_text()==long_draft
+        config.write_text(local_config.replace("[sh, -c, 'exit 1']","[git, diff, --check]"))
+        term=Terminal(binary,repo,state,config)
+        try:
+            term.expect("Enter new conversation")
+            term.expect("draft-end-marker")
+            term.send("\x01")
+            term.expect("Draft selected")
+            term.snapshot(output,"10a-draft-selected","Draft selected")
+            term.send("\x7f")
+            print(f"Select all + Backspace cleared multiline draft in {term.expect('Describe your next task'):.1f} ms",flush=True)
+        finally:
+            term.close()
+        assert draft_path.read_text()==""
+        term=Terminal(binary,repo,state,config)
+        try:
+            term.expect("Describe your next task")
+            term.paste(long_draft)
+            term.expect("draft-end-marker")
+            term.send("\x15")
+            print(f"Ctrl+U cleared multiline draft in {term.expect('Describe your next task'):.1f} ms",flush=True)
+            term.paste("Run configured checks")
+            term.send("\r")
+            term.expect("Execution completed",timeout=30)
+            new_task=saved_task(state)
+            assert new_task["id"]!=failed_id and len(new_task["turns"])==1
+            with sqlite3.connect(state/"state.db") as db:
+                previous=json.loads(db.execute("SELECT payload FROM tasks WHERE id=?",(failed_id,)).fetchone()[0])
+            assert previous["state"]=="failed"
+            term.snapshot(output,"10b-new-after-failure","Execution completed")
+        finally:
+            term.close()
+        assert draft_path.read_text()==""
         repo,state,config=repo_fixture(base/"no-color","codex-success")
         term=Terminal(binary,repo,state,config,no_color=True,cols=80,rows=24)
         try:

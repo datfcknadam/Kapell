@@ -18,6 +18,74 @@ type screenSelection struct {
 
 type clipboardResult struct{ err error }
 
+func (m *conversation) clearComposer() {
+	m.editor.Reset()
+	m.draftSelected = false
+	m.pasted = false
+	m.historySearch, m.historyIndex = false, -1
+	m.choice, m.menuClosed = 0, true
+	if m.updates == nil {
+		m.notice = ""
+	}
+	m.contentDirty = true
+}
+
+// Whole-draft editing also covers text outside the visible textarea rows.
+func (m *conversation) draftEditKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	if m.paletteOpen || m.panel != "" {
+		m.draftSelected = false
+		return false, nil
+	}
+	key := msg.String()
+	if !msg.Paste {
+		switch key {
+		case "ctrl+a":
+			m.draftSelected = m.editor.Value() != ""
+			return true, nil
+		case "ctrl+u":
+			m.clearComposer()
+			return true, nil
+		}
+	}
+	if !m.draftSelected {
+		return false, nil
+	}
+	if !msg.Paste {
+		switch key {
+		case "ctrl+c":
+			value := m.editor.Value()
+			return true, func() tea.Msg { return clipboardResult{clipboard.WriteAll(value)} }
+		case "backspace", "ctrl+h", "delete", "ctrl+d", "ctrl+w", "alt+backspace", "alt+delete", "alt+d":
+			m.clearComposer()
+			return true, nil
+		case "esc":
+			m.draftSelected = false
+			return true, nil
+		case "ctrl+l", "pgup", "pgdown", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end":
+			return false, nil
+		case "left", "right":
+			m.draftSelected = false
+			edge := '<'
+			if key == "right" {
+				edge = '>'
+			}
+			var cmd tea.Cmd
+			m.editor, cmd = m.editor.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{edge}, Alt: true})
+			return true, cmd
+		}
+	}
+	if msg.Paste && 1+strings.Count(string(msg.Runes), "\n") > 10000 {
+		m.notice = "Paste exceeds the editor limit of 10,000 lines. Existing draft preserved."
+		m.contentDirty = true
+		return true, nil
+	}
+	if msg.Paste || msg.Type == tea.KeyRunes && !msg.Alt || msg.Type == tea.KeySpace || key == "alt+enter" || key == "ctrl+j" {
+		m.clearComposer()
+	}
+	m.draftSelected = false
+	return false, nil
+}
+
 func (s *screenSelection) limits() (image.Point, image.Point) {
 	first, last := s.start, s.end
 	if first.Y > last.Y || first.Y == last.Y && first.X > last.X {

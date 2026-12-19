@@ -1,4 +1,4 @@
-Kapell                                                                                      R22-rc
+Kapell                                                                                  R22.0.1-rc
 project · economy · auto                                                           Codex connected
 ──────────────────────────────────────────────────────────────────────────────────────────────────
 Start a conversation
@@ -23,7 +23,7 @@ Ready
 ❯ /us
 ❯ /usage        Show observed usage
   ↑↓ Navigate · Tab complete · Esc close
-Enter send · Alt+Enter newline · Drag copy · Wheel history · / commands
+Enter send · Ctrl+A select all · Ctrl+U clear · Alt+Enter newline · / commands
 ──────────────────────────────────────────────────────────────────────────────────────────────────
 Codex 5h N/A · Week N/A · Context N/A
 Calls left N/A · Tokens ↑ N/A ↓ N/A
