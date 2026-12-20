@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	sensitive   = regexp.MustCompile(`(?i)(^|/)(\.env([./]|$)|\.git([/]|$)|\.codex([/]|$)|\.aws([/]|$)|auth/chatgpt([/]|$)|\.ssh([/]|$)|[^/]*(secret|credential|token)[^/]*($|/)|[^/]+\.(pem|key|p12|pfx)(/|$)|id_(rsa|ed25519)(/|$))`)
+	sensitive   = regexp.MustCompile(`(?i)(^|/)(\.env([./]|$)|\.git([/]|$)|\.codex([/]|$)|\.aws([/]|$)|auth/chatgpt([/]|$)|\.ssh([/]|$)|\.(netrc|npmrc|pypirc|gnupg|kube|docker)(/|$)|[^/]*(secret|credential|token)[^/]*($|/)|[^/]+\.(pem|key|p12|pfx)(/|$)|id_(rsa|ed25519)(/|$))`)
 	secretValue = regexp.MustCompile(`(?i)(-----BEGIN [^-]+PRIVATE KEY-----|\b(sk-(proj-)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|AKIA[A-Z0-9]{16})\b|(api[_-]?key|password|secret|access[_-]?token|authorization)\s*[:=]\s*["']?[^\s"',;]{6,}|\bbearer\s+[a-z0-9_.-]{10,})`)
 )
 

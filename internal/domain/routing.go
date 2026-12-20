@@ -9,6 +9,7 @@ import (
 
 type RoutingPolicy struct {
 	Adaptive                    *bool            `yaml:"adaptive,omitempty" json:"adaptive,omitempty"`
+	AdaptiveShadow              bool             `yaml:"adaptive_shadow,omitempty" json:"adaptive_shadow,omitempty"`
 	Classifier                  ClassifierConfig `yaml:"classifier,omitempty" json:"classifier,omitzero"`
 	Policy                      string           `yaml:"policy,omitempty" json:"policy,omitempty"`
 	AllowPremiumModels          bool             `yaml:"allow_premium_models,omitempty" json:"allow_premium_models,omitempty"`

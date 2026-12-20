@@ -18,7 +18,7 @@ var capabilityHints = []struct {
 	pattern *regexp.Regexp
 	reason  string
 }{
-	{regexp.MustCompile(`(?i)\b(shell|bash|sudo|execute arbitrary commands)\b`), "arbitrary shell requested"},
+	{regexp.MustCompile(`(?i)\b(sudo|execute arbitrary commands|(?:run|execute|invoke) (?:a |the )?(?:shell|bash)\b)\b`), "arbitrary shell requested"},
 	{regexp.MustCompile(`(?i)(https?://|\b(network|internet|download|curl|wget)\b|сеть|скачай)`), "network capability requested"},
 	{regexp.MustCompile(`(?i)(\bgo (get|mod tidy)\b|\b(add|upgrade|update|install|replace) (a |the )?(dependency|dependencies|library|package)\b|go\.mod\b|go\.sum\b)`), "dependency changes requested"},
 }
@@ -64,7 +64,7 @@ func nativeEligibility(ctx context.Context, repo, revision, objective string, cf
 			reasons = append(reasons, "requested path is unsupported or protected: "+p)
 		}
 	}
-	result := domain.NativeEligibility{Reasons: reasons, Capabilities: []string{"local Go editing", "configured local checks"}}
+	result := domain.NativeEligibility{Reasons: reasons, Capabilities: []string{"local text editing", "configured local checks"}}
 	dir, err := os.MkdirTemp("", "kapell-eligibility-")
 	if err != nil {
 		result.Reasons = append(result.Reasons, "cannot allocate an isolated context probe")

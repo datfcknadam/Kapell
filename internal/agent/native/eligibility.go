@@ -12,16 +12,13 @@ import (
 // Probe builds the same mandatory context as inference against a pinned detached
 // tree. It returns decisions and resource estimates only.
 func Probe(ctx context.Context, tree, revision, objective string, cfg domain.NativeConfig, self bool) domain.NativeEligibility {
-	result := domain.NativeEligibility{Capabilities: []string{"tracked Go source", "structured local edits", "configured local validation"}}
+	result := domain.NativeEligibility{Capabilities: []string{"tracked text source", "structured local edits", "configured local validation"}}
 	r, err := openRepository(ctx, tree, nil)
 	if err != nil {
-		result.Reasons = append(result.Reasons, "cannot inspect tracked Go source")
+		result.Reasons = append(result.Reasons, "cannot inspect tracked source")
 		return result
 	}
 	defer r.root.Close()
-	if _, err := r.read("go.mod"); err != nil {
-		result.Reasons = append(result.Reasons, "Go module at repository root is required")
-	}
 	state := &domain.NativeState{Tools: map[string]int{}}
 	t := &domain.Task{Revision: revision, Worktree: tree, Native: state, Handoff: domain.Handoff{Objective: objective}}
 	_, err = r.prompt(ctx, t, cfg, workspace.Snapshot{})
@@ -35,8 +32,13 @@ func Probe(ctx context.Context, tree, revision, objective string, cfg domain.Nat
 		if !d.Required {
 			continue
 		}
-		if d.Reason == "target declaration" || strings.HasPrefix(d.Reason, "target declaration —") {
-			result.Targets = append(result.Targets, d.Path+":"+d.Symbol)
+		if d.Reason == "target declaration" || strings.HasPrefix(d.Reason, "target declaration —") ||
+			d.Reason == "target file" || strings.HasPrefix(d.Reason, "target file —") {
+			target := d.Path
+			if d.Symbol != "" {
+				target += ":" + d.Symbol
+			}
+			result.Targets = append(result.Targets, target)
 			if !targetFiles[d.Path] && !editable(d.Path, self) {
 				result.Reasons = append(result.Reasons, "target is protected: "+d.Path)
 			}
@@ -48,7 +50,7 @@ func Probe(ctx context.Context, tree, revision, objective string, cfg domain.Nat
 		}
 	}
 	if len(result.Targets) == 0 {
-		result.Reasons = append(result.Reasons, "no unambiguous editable Go declaration found")
+		result.Reasons = append(result.Reasons, "no unambiguous editable target found")
 	}
 	if len(targetFiles) > cfg.Execution.Files {
 		result.Reasons = append(result.Reasons, "target files exceed native changed-file budget")

@@ -28,7 +28,7 @@ func (r *repository) reportContext(prompt string, sent []fragment) {
 		if f.required && (f.path == "AGENTS.md" || f.path == "CONTRIBUTING.md") {
 			constraintBytes += m.Bytes
 		}
-		if strings.HasSuffix(f.path, ".go") {
+		if f.fingerprint != "" || strings.HasSuffix(f.path, ".go") {
 			sourceBytes += m.Bytes
 			for _, sym := range r.symbols[f.path] {
 				if strings.Contains(f.text, workspace.Clean(sym.source)) {

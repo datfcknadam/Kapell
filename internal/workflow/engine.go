@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -881,27 +880,6 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 		r.CheckFailure = localFailure(diffErr)
 	}
 
-	if turn := currentTurn(t); turn != nil && turn.Mode != "" {
-		args := []string{"gofmt", "-l"}
-		for _, file := range before.Files {
-			if !strings.HasSuffix(file, ".go") {
-				continue
-			}
-			st, err := os.Lstat(filepath.Join(t.Worktree, file))
-			if err == nil && st.Mode().IsRegular() {
-				args = append(args, "."+string(filepath.Separator)+file)
-			}
-		}
-		if len(args) > 2 {
-			report, err := workspace.Check(ctx, t.Worktree, args)
-			if err != nil {
-				r.Passed, r.CheckFailure, r.Text = false, localFailure(err), r.Text+report+"\n"
-			} else if changed := strings.TrimSpace(strings.TrimPrefix(report, "gofmt: passed\n")); changed != "" {
-				r.Passed, r.CheckFailure, r.Text = false, "failed", r.Text+"gofmt required for:\n"+changed+"\n"
-			}
-		}
-	}
-
 	checkCommands := t.Config.Checks
 	if t.SelfHosting {
 		checkCommands = nil
@@ -1178,14 +1156,18 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	if t.Native != nil && t.Native.Escalated && step.Writes() && policy.EffortLimit() > domain.AutomaticEffortLevel(nativeEffort) {
 		policy.MaxAutomaticReasoningEffort = nativeEffort
 	}
-	ranked := router.Select(candidates, policy, step.Model, kind, step.Writes(), step.Parallel != "", len(prompt), t.Complexity, retry)
+	routeComplexity := t.Complexity
+	if t.Automatic && step.Role == "fixer" && step.Model == "" && failedRole(t, i, "tester") {
+		routeComplexity = max(3, routeComplexity)
+	}
+	ranked := router.Select(candidates, policy, step.Model, kind, step.Writes(), step.Parallel != "", len(prompt), routeComplexity, retry)
 	if len(ranked) == 0 {
 		if budgetBlocked {
 			t.Message = "paid inference would exceed the task budget"
 			return job, "waiting_for_budget", nil
 		}
 		if !limits && (resourceFiltered || (policy.EffortLimit() < t.Config.Routing.EffortLimit() &&
-			len(router.Select(candidates, t.Config.Routing, step.Model, kind, step.Writes(), step.Parallel != "", len(prompt), t.Complexity, retry)) != 0)) {
+			len(router.Select(candidates, t.Config.Routing, step.Model, kind, step.Writes(), step.Parallel != "", len(prompt), routeComplexity, retry)) != 0)) {
 			t.Message = "task resources exclude the available model, transport or reasoning effort"
 			return job, "waiting_for_budget", nil
 		}
@@ -1225,7 +1207,12 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		if err != nil {
 			return job, "", err
 		}
-		chosen, decision = router.Adapt(ranked, policy, history)
+		adapted, explanation := router.Adapt(ranked, policy, history)
+		if policy.AdaptiveShadow {
+			decision = "shadow: " + explanation
+		} else {
+			chosen, decision = adapted, explanation
+		}
 	}
 	key := chosen.Name + "\x00" + chosen.Model.ID
 	effort := chosen.Effort

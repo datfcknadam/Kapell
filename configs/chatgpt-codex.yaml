@@ -23,5 +23,4 @@ workflow:
   - role: reviewer
     provider: chatgpt
     condition: on_repair
-checks:
-  - [go, test, ./...]
+checks: [] # Set the checks for your project.

@@ -83,3 +83,30 @@ func TestProgressiveToolsAndBudgetUnits(t *testing.T) {
 		t.Fatalf("mixed budget units: %+v", b)
 	}
 }
+
+func TestTextTargetEligibility(t *testing.T) {
+	dir, rev, _ := editRepo(t, map[string]string{
+		"lib/value.py": "def calculate_limit(n):\n    return n\n",
+		"lib/other.rb": "def duplicate\n  0\nend\n",
+		"lib/other.py": "def duplicate():\n    return 0\n",
+		"blob.data":    "binary\x00content",
+		"Cargo.toml":   "[package]\nname = \"fixture\"\n",
+	})
+	for _, tc := range []struct {
+		objective string
+		eligible  bool
+	}{
+		{"Fix calculate_limit", true},
+		{"Fix lib/value.py", true},
+		{"Fix duplicate", false},
+		{"Fix blob.data", false},
+		{"Fix Cargo.toml", false},
+	} {
+		t.Run(tc.objective, func(t *testing.T) {
+			result := Probe(t.Context(), dir, rev, tc.objective, domain.NativeConfig{}.Defaults(), false)
+			if result.Eligible != tc.eligible {
+				t.Fatalf("eligibility=%+v", result)
+			}
+		})
+	}
+}

@@ -7,6 +7,15 @@ import (
 	"kapell/internal/domain"
 )
 
+func TestIntentRecognizesSourcePaths(t *testing.T) {
+	for _, objective := range []string{"Explain clamp in lib/value.zig.", "Почему код в value.rb работает так?", "Explain src/main.cpp"} {
+		kind, _ := Intent(objective)
+		if kind != "architecture" {
+			t.Errorf("%q classified as %s", objective, kind)
+		}
+	}
+}
+
 func TestRankEligibilityAndSubscriptionPriority(t *testing.T) {
 	model := domain.Model{ID: "test", Kinds: []string{"planning"}, Context: 2000, Quality: 100}
 	sub := Candidate{Name: "subscription", Model: model}

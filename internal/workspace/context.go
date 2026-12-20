@@ -123,8 +123,11 @@ func regularContextFile(root *os.Root, name string) bool {
 	return true
 }
 
-func sourceContextFile(name string) bool {
-	return slices.Contains(strings.Fields(".go .rs .kt .java .py .js .jsx .ts .tsx .md .mod .css .html .sql .sh .yaml .yml .json .toml .c .h .cpp .swift .rb .php .txt"), strings.ToLower(path.Ext(name)))
+// IsText accepts UTF-8 repository text with normal line and tab characters.
+func IsText(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && !strings.ContainsRune("\n\r\t", r)
+	})
 }
 
 // SelectContext ranks the current worktree, using Git's tracked and non-ignored
@@ -257,9 +260,6 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 		if budget <= len(file.Path)+32 || len(result.Snippets) == 6 || ctx.Err() != nil {
 			break
 		}
-		if !sourceContextFile(file.Path) {
-			continue
-		}
 		if !regularContextFile(root, file.Path) {
 			continue
 		}
@@ -278,7 +278,7 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 		}
 		data, err := io.ReadAll(io.LimitReader(f, 256<<10))
 		f.Close()
-		if err != nil || !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+		if err != nil || !IsText(string(data)) {
 			continue
 		}
 		text := contextExcerpt(string(data), current, previous, min(budget-len(file.Path), 2400))
@@ -291,6 +291,11 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 		result.SnippetBytes += cost
 	}
 	return result, ctx.Err()
+}
+
+// TextExcerpt selects bounded evidence for a request without assuming a source language.
+func TextExcerpt(source, objective string, budget int) string {
+	return contextExcerpt(source, contextTerms(objective), nil, budget)
 }
 
 func contextExcerpt(source string, current, previous []string, budget int) string {

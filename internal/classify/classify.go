@@ -66,7 +66,8 @@ func (HeuristicClassifier) Classify(_ context.Context, req ClassificationContext
 		switch {
 		case strings.Contains(lower, "where") || strings.Contains(lower, "где") || strings.Contains(lower, "объявлен"):
 			p.Intent, p.RequiresContext, p.Scope = domain.IntentRepositorySearch, true, domain.ScopeSymbol
-		case strings.Contains(lower, "why") || strings.Contains(lower, "почему") || strings.Contains(lower, "what does"):
+		case strings.Contains(lower, "why") || strings.Contains(lower, "почему") || strings.Contains(lower, "what does") ||
+			strings.HasPrefix(lower, "explain ") || strings.HasPrefix(lower, "объясни "):
 			p.Intent, p.RequiresContext = domain.IntentCodeAnalysis, true
 		}
 	}

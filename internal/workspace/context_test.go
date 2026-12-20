@@ -73,6 +73,27 @@ func TestContextSelectionCurrentWorktreeAndSafety(t *testing.T) {
 	}
 }
 
+func TestContextSelectionUsesTextRegardlessOfExtension(t *testing.T) {
+	dir := contextFixture(t, map[string]string{
+		"lib/limit.zig": "pub fn clamp(n: i32) i32 { return @max(0, n); }\n",
+		"script":        "clamp() { return 0; }\n",
+		"blob.data":     "clamp\x00\x01\x02",
+		".npmrc":        "clamp-credential-fixture",
+	})
+	selection, err := SelectContext(t.Context(), dir, ContextQuery{Objective: "Explain clamp in limit.zig, script, blob.data and .npmrc", Bytes: 2048})
+	if err != nil || !strings.Contains(selection.Snippets["lib/limit.zig"], "@max") || !strings.Contains(selection.Snippets["script"], "return 0") {
+		t.Fatalf("missing text evidence: %+v %v", selection, err)
+	}
+	if _, ok := selection.Snippets["blob.data"]; ok {
+		t.Fatal("binary evidence was included")
+	}
+	for _, candidate := range selection.Files {
+		if candidate.Path == ".npmrc" {
+			t.Fatal("credential file was selected")
+		}
+	}
+}
+
 func TestContextRetrievalComparison(t *testing.T) {
 	files := make(map[string]string)
 	for i := 0; i < 120; i++ {

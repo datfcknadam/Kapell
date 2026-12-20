@@ -222,7 +222,7 @@ func TestR201LiveComparison(t *testing.T) {
 		{"repository", goDir, "Где объявлен Clamp? Назови файл и функцию.", "value.go", "", domain.ExecutionFast, nil},
 		{"go-edit", goDir, r13Objective, "", "value.go", domain.ExecutionNative,
 			[][]string{{filepath.Join(runtime.GOROOT(), "bin", "go"), "test", "-count=1", "./..."}}},
-		{"shell-edit", shellDir, "Fix the clamp function in script.sh so negative integers return zero and others stay unchanged. Change only script.sh; preserve check.sh.", "", "script.sh", domain.ExecutionDirect,
+		{"shell-edit", shellDir, "Fix the clamp function in script.sh so negative integers return zero and others stay unchanged. Change only script.sh; preserve check.sh.", "", "script.sh", domain.ExecutionNative,
 			[][]string{{"/bin/sh", "check.sh"}}},
 	}
 	zero := 0

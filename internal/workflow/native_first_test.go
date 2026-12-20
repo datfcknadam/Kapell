@@ -1,15 +1,89 @@
 package workflow
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"kapell/internal/domain"
 	"kapell/internal/workspace"
 )
+
+func TestNativeFirstLanguageIndependent(t *testing.T) {
+	for _, tc := range []struct{ file, prefix, old, updated, suffix string }{
+		{"value.py", "def clamp(n):\n", "    return n", "    return max(0, n)", ""},
+		{"value.tsx", "function clamp(n: number) {\n", "  return n;", "  return Math.max(0, n);", "}\n"},
+		{"value.rb", "def clamp(n)\n", "  n", "  [0, n].max", "end\n"},
+		{"value.rs", "fn clamp(n: i32) -> i32 {\n", "    n", "    n.max(0)", "}\n"},
+		{"value.kt", "fun clamp(n: Int): Int {\n", "    return n", "    return n.coerceAtLeast(0)", "}\n"},
+		{"value.cpp", "int clamp(int n) {\n", "    return n;", "    return n < 0 ? 0 : n;", "}\n"},
+		{"value.zig", "pub fn clamp(n: i32) i32 {\n", "    return n;", "    return @max(0, n);", "}\n"},
+		{"script.sh", "clamp() {\n", "printf '%s\\n' \"$1\"", "printf '%s\\n' \"$(( $1 < 0 ? 0 : $1 ))\"", "}\n"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			e, repo := setup(t)
+			source := tc.prefix + tc.old + "\n" + tc.suffix
+			if err := os.WriteFile(filepath.Join(repo, tc.file), []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"add", tc.file}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "language fixture"}} {
+				if _, err := workspace.Git(t.Context(), repo, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{NativeFirst: true},
+				Checks: [][]string{{"git", "grep", "-F", "-e", tc.updated, "--", tc.file}}}
+			if tc.file == "script.sh" && runtime.GOOS != "windows" {
+				cfg.Checks = append(cfg.Checks, []string{"/bin/sh", "-c", `. ./script.sh; test "$(clamp -7)" = 0 && test "$(clamp 9)" = 9`})
+			}
+			objective := "Fix the return value in " + tc.file + "."
+			calls := 0
+			e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+				p := testPlanProvider{caps: domain.Capabilities{QuotaGroup: "chatgpt-plan-responses"}, models: []domain.Model{{ID: nativeModel}},
+					run: func(req domain.Request) (domain.Response, error) {
+						calls++
+						fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+						if !strings.Contains(req.Prompt, tc.old) || !strings.Contains(req.Prompt, fingerprint) {
+							return domain.Response{}, fmt.Errorf("missing exact evidence: %s", req.Prompt)
+						}
+						body, err := json.Marshal(map[string]any{"version": 2, "action": "edit", "summary": "Fix return value", "edits": []map[string]string{{
+							"type": "replace_exact", "path": tc.file, "old": tc.old, "text": tc.updated, "fingerprint": fingerprint,
+						}}})
+						return domain.Response{Text: string(body), Model: nativeModel, Effort: nativeEffort}, err
+					}}
+				return map[string]domain.Provider{chatGPTPlan: p}, nil
+			}
+			turn, err := ExplainRoute(t.Context(), repo, objective, cfg, "")
+			if err != nil || turn.Mode != domain.ExecutionNative || !turn.Eligibility.ContextComplete {
+				t.Fatalf("route=%+v err=%v", turn, err)
+			}
+			task, err := e.NewAuto(t.Context(), repo, objective, cfg, ModelOverride{})
+			if err == nil {
+				task, err = e.Run(t.Context(), task.ID, Options{})
+			}
+			if err != nil || task.State != "completed" || calls != 1 || !task.Results[1].Passed {
+				t.Fatalf("state=%s calls=%d err=%v results=%+v", task.State, calls, err, task.Results)
+			}
+			changed, err := workspace.Changes(t.Context(), task.Worktree, task.Revision, false)
+			if err != nil || len(changed.Files) != 1 || changed.Files[0] != tc.file {
+				t.Fatalf("unexpected changes: %+v %v", changed, err)
+			}
+			updated, err := os.ReadFile(filepath.Join(task.Worktree, tc.file))
+			if err != nil || string(updated) != tc.prefix+tc.updated+"\n"+tc.suffix {
+				t.Fatalf("unexpected file content: %q %v", updated, err)
+			}
+			original, err := os.ReadFile(filepath.Join(repo, tc.file))
+			if err != nil || string(original) != source {
+				t.Fatalf("source checkout changed: %q %v", original, err)
+			}
+		})
+	}
+}
 
 func TestNativeFirstPlansFromPinnedSnapshot(t *testing.T) {
 	e, _ := setup(t)

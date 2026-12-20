@@ -27,6 +27,8 @@ func TestAdaptiveDecisionProfiles(t *testing.T) {
 		{"unobserved baseline", "economy", func(b, _ *domain.ModelEvidence, _ *Candidate) { b.Samples, b.Verified = 0, 0 }, sol6},
 		{"weaker verification", "economy", func(_, a *domain.ModelEvidence, _ *Candidate) { a.Verified = 5 }, sol6},
 		{"missing usage", "economy", func(_, a *domain.ModelEvidence, _ *Candidate) { a.TokenSamples = 5 }, sol6},
+		{"missing latency", "economy", func(_, a *domain.ModelEvidence, _ *Candidate) { a.LatencySamples = 5 }, sol6},
+		{"economy latency regression", "economy", func(_, a *domain.ModelEvidence, _ *Candidate) { a.LatencyMS = 9000 }, sol6},
 		{"effort mismatch", "economy", func(_, a *domain.ModelEvidence, _ *Candidate) { a.Effort = "medium" }, sol6},
 		{"different runtime", "economy", func(_, a *domain.ModelEvidence, c *Candidate) { a.Transport, c.Transport = "exec", "exec" }, sol6},
 		{"premium", "economy", func(_, _ *domain.ModelEvidence, c *Candidate) { c.premiumFallback = true }, sol6},

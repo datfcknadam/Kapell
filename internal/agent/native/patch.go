@@ -28,18 +28,17 @@ func editable(name string, self bool) bool {
 	}
 	base := strings.ToLower(path.Base(name))
 	switch base {
-	case "agents.md", "config.yaml", "config.yml", "package.json", "go.mod", "go.sum", "go.work", "dockerfile", "makefile":
+	case "agents.md", "contributing.md", "config.yaml", "config.yml", "package.json", "go.mod", "go.sum", "go.work", "go.work.sum",
+		"dockerfile", "makefile", "cmakelists.txt", "cargo.toml", "pyproject.toml", "requirements.txt", "pipfile", "pom.xml",
+		"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", "gemfile", "composer.json",
+		"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "pubspec.yaml", "packages.config":
 		return false
 	}
-	switch path.Ext(base) {
-	case ".go", ".md", ".txt", ".yaml", ".yml", ".json", ".toml", ".py", ".js", ".ts", ".java", ".kt", ".rs", ".c", ".h", ".css", ".html":
-		return !strings.HasSuffix(base, ".lock.json")
-	}
-	return false
+	return !strings.HasSuffix(base, ".lock") && !strings.HasSuffix(base, ".lock.json")
 }
 
 func (r *repository) planPatch(ctx context.Context, patch string, modified []string, maxFiles int, self bool) ([]fileEdit, error) {
-	if len(patch) > 32768 || !strings.HasSuffix(patch, "\n") || strings.ContainsAny(patch, "\x00\r") {
+	if len(patch) > 32768 || !workspace.IsText(patch) || !strings.HasSuffix(patch, "\n") || strings.ContainsRune(patch, '\r') {
 		return nil, errors.New("patch must be a bounded newline-terminated Git diff")
 	}
 	lines := strings.Split(strings.TrimSuffix(patch, "\n"), "\n")

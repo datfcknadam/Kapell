@@ -394,7 +394,7 @@ func (r *repository) newGraph(ctx context.Context) *symbolGraph {
 	return g
 }
 
-func (r *repository) graphContext(ctx context.Context, objective string) ([]fragment, []domain.NativeContextDecision) {
+func (r *repository) graphContext(ctx context.Context, objective string, selection workspace.ContextSelection, selectionErr error) ([]fragment, []domain.NativeContextDecision) {
 	defer benchtrace.Start("symbol_dependency_graph")()
 	g := r.newGraph(ctx)
 
@@ -425,8 +425,7 @@ func (r *repository) graphContext(ctx context.Context, objective string) ([]frag
 			candidates = append(candidates, name)
 		}
 	}
-	selection, err := workspace.SelectContext(ctx, r.dir, workspace.ContextQuery{Objective: objective, MaxFiles: 64})
-	if err == nil {
+	if selectionErr == nil {
 		for _, file := range selection.Files {
 			if r.allowed[file.Path] && strings.HasSuffix(file.Path, ".go") && !slices.Contains(candidates, file.Path) {
 				candidates = append(candidates, file.Path)

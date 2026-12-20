@@ -334,7 +334,11 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 	}
 	s.Tools["list_files"]++
 	s.Tools["search_text"]++
-	graph, notes := r.graphContext(ctx, t.Handoff.Objective)
+	selection, selectionErr := workspace.SelectContext(ctx, r.dir, workspace.ContextQuery{Objective: t.Handoff.Objective, MaxFiles: 64})
+	graph, notes, textTarget := r.textContext(selection, t.Handoff.Objective)
+	if !textTarget {
+		graph, notes = r.graphContext(ctx, t.Handoff.Objective, selection, selectionErr)
+	}
 	s.ContextDecisions = notes
 	if len(graph) == 0 && len(notes) == 0 {
 		graph = r.initial(ctx, t.Handoff.Objective, snap)

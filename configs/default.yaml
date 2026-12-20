@@ -8,6 +8,7 @@ resources:
 routing:
   policy: economy
   adaptive: true
+  adaptive_shadow: true
   native_first: true
   classifier:
     mode: hybrid
@@ -33,23 +34,7 @@ providers:
   mock:
     kind: mock
 workflow:
-  - role: planner
+  - role: analyst
     provider: auto
-  - role: implementer
-    provider: auto
-  - role: tester
-    provider: local
-  - role: reviewer
-    provider: auto
-  - role: fixer
-    provider: auto
-    condition: review_failed
-    max_attempts: 2
-  - role: tester
-    provider: local
-    condition: on_repair
-  - role: reviewer
-    provider: auto
-    condition: on_repair
-checks:
-  - [go, test, ./...]
+# Supply the commands for the target repository before starting code changes.
+checks: []

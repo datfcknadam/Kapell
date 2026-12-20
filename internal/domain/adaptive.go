@@ -1,17 +1,24 @@
 package domain
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
+
 // ModelCohort describes comparable first-pass work. More complex workflows,
 // continuation sessions and repair turns have different resource accounting.
 type ModelCohort struct {
-	Mode        ExecutionMode `json:"mode"`
-	Kind        string        `json:"kind"`
-	Role        string        `json:"role"`
-	Complexity  int           `json:"complexity"`
-	Repository  string        `json:"repository,omitempty"`
-	Intent      Intent        `json:"intent,omitempty"`
-	Scope       Scope         `json:"scope,omitempty"`
-	Risk        string        `json:"risk,omitempty"`
-	ContextBand int           `json:"context_band_bytes"`
+	Mode          ExecutionMode `json:"mode"`
+	Kind          string        `json:"kind"`
+	Role          string        `json:"role"`
+	Complexity    int           `json:"complexity"`
+	Repository    string        `json:"repository,omitempty"`
+	Intent        Intent        `json:"intent,omitempty"`
+	Scope         Scope         `json:"scope,omitempty"`
+	Risk          string        `json:"risk,omitempty"`
+	ContextBand   int           `json:"context_band_bytes"`
+	ValidationKey string        `json:"validation_key,omitempty"`
 }
 
 func FirstPassCohort(t *Task, step, contextBytes int) (ModelCohort, bool) {
@@ -29,6 +36,17 @@ func FirstPassCohort(t *Task, step, contextBytes int) (ModelCohort, bool) {
 	}
 	cohort := ModelCohort{Mode: turn.Mode, Kind: t.Kind, Role: role, Complexity: t.Complexity,
 		Repository: t.Repo, ContextBand: band}
+	if turn.Mode == ExecutionDirect {
+		if t.SelfHosting || len(t.Config.Checks) == 0 {
+			return ModelCohort{}, false
+		}
+		validation, _ := json.Marshal(struct {
+			Checks      [][]string
+			NormalizeGo bool
+		}{t.Config.Checks, t.Config.Routing.NormalizeGo})
+		digest := sha256.Sum256(validation)
+		cohort.ValidationKey = hex.EncodeToString(digest[:])
+	}
 	if turn.Classification != nil {
 		profile := turn.Classification.Profile
 		cohort.Intent, cohort.Scope, cohort.Risk = profile.Intent, profile.Scope, profile.Risk
@@ -47,6 +65,9 @@ func SavedFirstPassCohort(t *Task) (ModelCohort, bool) {
 		return ModelCohort{}, false
 	}
 	if a.RoutingCohort != nil && a.RoutingCohort.Mode == t.Turns[0].Mode && a.Step == 0 {
+		if a.RoutingCohort.Mode == ExecutionDirect && a.RoutingCohort.ValidationKey == "" && len(t.Turns) == 1 {
+			return FirstPassCohort(t, a.Step, a.ContextBytes)
+		}
 		return *a.RoutingCohort, true
 	}
 	return FirstPassCohort(t, a.Step, a.ContextBytes)

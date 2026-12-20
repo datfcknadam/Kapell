@@ -100,6 +100,9 @@ func TestAdaptiveRouteMatrix(t *testing.T) {
 			if tc.repair && (len(task.Escalations) != 1 || !strings.Contains(task.Escalations[0].Reason, "failed local check")) {
 				t.Fatalf("missing objective escalation: %+v", task.Escalations)
 			}
+			if tc.repair && (task.Attempts[0].Model != domain.GPT6Sol || task.Attempts[1].Model != domain.GPT62Sol) {
+				t.Fatalf("repair did not select the stronger permitted model: %+v", task.Attempts)
+			}
 			t.Logf("%s · %d scheduled stages · %d provider turns · %s", turn.Mode, tc.steps, len(roles), turn.Reason)
 		})
 	}

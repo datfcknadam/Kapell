@@ -79,6 +79,10 @@ func Adapt(ranked []Candidate, policy domain.RoutingPolicy, history []domain.Mod
 				}
 			}
 		default:
+			if base.LatencySamples != base.Samples || observed.LatencySamples != observed.Samples ||
+				math.IsInf(latency, 1) || latency > baseLatency*1.10 {
+				continue
+			}
 			if base.Verified == 0 && base.TokenSamples == base.Samples && !math.IsInf(tokens, 1) {
 				gain = 1
 			} else if !math.IsInf(baseTokens, 1) && tokens <= baseTokens*0.80 {

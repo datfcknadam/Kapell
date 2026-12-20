@@ -1,11 +1,14 @@
 package router
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
 	"kapell/internal/domain"
 )
+
+var sourcePathMention = regexp.MustCompile(`(?:^|[\s\x60"'(])(?:[\w.-]+/)*[\w-]+\.[a-z][a-z0-9_+-]{0,15}(?:$|[\s\x60"'),.?!:])`)
 
 // StandaloneText recognizes literal replies whose input needs no repository context.
 func StandaloneText(objective string) bool {
@@ -192,7 +195,7 @@ func Intent(objective string) (string, int) {
 	write := has("implement", "add ", "fix ", "adjust ", "edit ", "modify ", "replace ", "change ", "refactor", "create ", "rename ", "remove ", "update ", "delete ", "rewrite ", "переимен", "удали", "обнови", "рефактор", "сделай", "реализ", "добав", "исправ", "замени", "измени", "перепиши", "создай")
 	if slices.ContainsFunc([]string{"how ", "why ", "what is ", "explain ", "как ", "почему ", "объясни ", "расскажи "},
 		func(prefix string) bool { return strings.HasPrefix(s, prefix) }) {
-		if has("repo", "codebase", "репозитори", "проекте", ".go", ".ts", ".py") {
+		if has("repo", "codebase", "репозитори", "проекте") || sourcePathMention.MatchString(s) {
 			return "architecture", 2
 		}
 		return "text", 1
@@ -210,7 +213,7 @@ func Intent(objective string) (string, int) {
 		return kind, complexity
 	}
 	if !write && (strings.HasSuffix(s, "?") || has("explain ", "what is ", "tell me", "объясни", "расскажи", "ответь")) {
-		if has("repo", "codebase", "репозитори", "проекте", ".go", ".ts", ".py") {
+		if has("repo", "codebase", "репозитори", "проекте") || sourcePathMention.MatchString(s) {
 			return "architecture", 2
 		}
 		return "text", 1

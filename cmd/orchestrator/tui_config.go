@@ -32,7 +32,7 @@ func (f settingField) choices() []string {
 		return []string{"", "none", "minimal", "low", "medium", "high"}
 	case "execution_mode":
 		return []string{"", string(domain.ExecutionAuto), string(domain.ExecutionLocal), string(domain.ExecutionFast), string(domain.ExecutionNative), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
-	case "routing.native_first", "routing.adaptive":
+	case "routing.native_first", "routing.adaptive", "routing.adaptive_shadow":
 		return []string{"true", "false"}
 	case "routing.policy":
 		return []string{"", "economy", "balanced", "quality"}
@@ -125,6 +125,7 @@ func (m *conversation) openSettings(task bool) tea.Cmd {
 			settingField{"routing.native_first", "Native-first", strconv.FormatBool(cfg.Routing.NativeFirst), "try native for eligible local edits", false},
 			settingField{"routing.policy", "Routing policy", cfg.Routing.Policy, "economy / balanced / quality", false},
 			settingField{"routing.adaptive", "Adaptive model selection", strconv.FormatBool(cfg.Routing.AdaptiveEnabled()), "use comparable verified outcome and usage history", false},
+			settingField{"routing.adaptive_shadow", "Adaptive shadow mode", strconv.FormatBool(cfg.Routing.AdaptiveShadow), "record candidate decisions without changing the model", false},
 			settingField{"routing.classifier.mode", "Classifier", cfg.Routing.Classifier.Mode, "off / heuristic / llm / hybrid; blank uses default", false},
 			settingField{"context_bytes", "Context bytes", strconv.Itoa(cfg.ContextBytes), "4096–262144 bytes", true},
 		)
@@ -440,7 +441,7 @@ func setSetting(doc *yaml.Node, field settingField) error {
 		}
 		if i == len(path)-1 {
 			tag, text := "!!str", field.value
-			if field.path == "routing.native_first" || field.path == "routing.adaptive" {
+			if field.path == "routing.native_first" || field.path == "routing.adaptive" || field.path == "routing.adaptive_shadow" {
 				if _, err := strconv.ParseBool(text); err != nil {
 					return err
 				}

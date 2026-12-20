@@ -111,7 +111,7 @@ func (r *repository) read(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(data) > 131072 || strings.ContainsRune(string(data), 0) {
+	if len(data) > 131072 || !workspace.IsText(string(data)) {
 		return "", errors.New("file exceeds text read limit")
 	}
 	return string(data), nil
@@ -221,6 +221,59 @@ type fragment struct {
 	required                    bool
 	fingerprint, symbol, reason string
 	signature                   bool
+}
+
+// Use exact text evidence for explicitly named files or an unambiguous matching
+// declaration/filename. The Go graph is a specialization for Go targets.
+func (r *repository) textContext(selection workspace.ContextSelection, objective string) ([]fragment, []domain.NativeContextDecision, bool) {
+	var targets []string
+	for _, candidate := range selection.Files {
+		if candidate.Score >= 900 && r.allowed[candidate.Path] {
+			targets = append(targets, candidate.Path)
+		}
+	}
+	if len(targets) == 0 && len(selection.Files) > 0 {
+		first := selection.Files[0]
+		if first.Score >= 350 && r.allowed[first.Path] && !strings.HasSuffix(first.Path, ".go") {
+			if selection.SearchLimited || len(selection.Files) > 1 && selection.Files[1].Score == first.Score {
+				return nil, []domain.NativeContextDecision{{Path: first.Path, Required: true, Reason: "target file is ambiguous; give its exact path"}}, true
+			}
+			targets = append(targets, first.Path)
+		}
+	}
+	if !slices.ContainsFunc(targets, func(name string) bool { return !strings.HasSuffix(name, ".go") }) {
+		return nil, nil, false
+	}
+	for _, name := range targets {
+		if strings.HasSuffix(name, ".go") || slices.ContainsFunc(targets, func(other string) bool {
+			return name != other && path.Base(name) == path.Base(other)
+		}) {
+			return nil, []domain.NativeContextDecision{{Path: name, Required: true, Reason: "mixed or ambiguous targets require broader context"}}, true
+		}
+	}
+	var fragments []fragment
+	var notes []domain.NativeContextDecision
+	for _, candidate := range selection.Files {
+		name := candidate.Path
+		required := slices.Contains(targets, name)
+		if !r.allowed[name] || (!required && len(fragments) >= 6) {
+			continue
+		}
+		text, err := r.read(name)
+		if err != nil || !exactEvidence(text) || strings.TrimSpace(text) == "" {
+			if required {
+				notes = append(notes, domain.NativeContextDecision{Path: name, Required: true, Reason: "target file has no safe bounded text evidence"})
+			}
+			continue
+		}
+		reason := "related text evidence"
+		if required {
+			reason = "target file"
+		}
+		fragments = append(fragments, fragment{path: name, text: workspace.TextExcerpt(text, objective, 2400),
+			fingerprint: digest(text), required: required, reason: reason})
+	}
+	return fragments, notes, true
 }
 
 func (r *repository) initial(ctx context.Context, objective string, snap workspace.Snapshot) []fragment {

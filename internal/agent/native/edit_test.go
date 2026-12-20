@@ -76,7 +76,7 @@ func TestStructuredEditOperations(t *testing.T) {
 
 func TestStructuredEditRejectedWithoutWrites(t *testing.T) {
 	const dup = "aaa"
-	dir, rev, snap := editRepo(t, map[string]string{"notes.txt": dup, "policy/config.go": "package policy\n"})
+	dir, rev, snap := editRepo(t, map[string]string{"notes.txt": dup, "policy/config.go": "package policy\n", "blob.data": "before\x00after"})
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
 		t.Fatal(err)
@@ -103,6 +103,9 @@ func TestStructuredEditRejectedWithoutWrites(t *testing.T) {
 		{"symlink", []Edit{{Type: "replace_exact", Path: "escape.txt", Old: "outside", Text: "changed", Fingerprint: digest("outside")}}, "unexpected file type"},
 		{"protected", []Edit{{Type: "replace_exact", Path: "policy/config.go", Old: "policy", Text: "elsewhere", Fingerprint: digest("package policy\n")}}, "unauthorized"},
 		{"new protected dependency", []Edit{{Type: "create_file", Path: "go.mod", Text: "module changed"}}, "unauthorized"},
+		{"new dependency lock", []Edit{{Type: "create_file", Path: "Cargo.lock", Text: "changed"}}, "unauthorized"},
+		{"binary target", []Edit{{Type: "replace_exact", Path: "blob.data", Old: "before", Text: "later", Fingerprint: digest("before\x00after")}}, "text read limit"},
+		{"binary creation", []Edit{{Type: "create_file", Path: "new.data", Text: "\x01\x02"}}, "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := r.planEdits(t.Context(), tc.ops, nil, 3, false)

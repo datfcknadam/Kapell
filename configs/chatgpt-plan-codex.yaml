@@ -24,5 +24,4 @@ workflow:
   - role: tester
     provider: local
     condition: on_repair
-checks:
-  - [go, test, ./...]
+checks: [] # Set the checks for your project.

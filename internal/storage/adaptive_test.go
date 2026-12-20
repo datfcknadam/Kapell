@@ -17,7 +17,8 @@ func TestAdaptiveHistoryAttribution(t *testing.T) {
 	base := func(id string) domain.Task {
 		return domain.Task{ID: id, State: "completed", Automatic: true, Repo: "/project", Kind: "debugging", Complexity: 2,
 			Turns: []domain.Turn{{Mode: domain.ExecutionDirect}}, Config: domain.Config{
-				Providers: map[string]domain.ProviderConfig{"codex": {Kind: "codex"}}, Workflow: []domain.Step{{Role: "implementer"}, {Role: "tester"}}},
+				Providers: map[string]domain.ProviderConfig{"codex": {Kind: "codex"}}, Workflow: []domain.Step{{Role: "implementer"}, {Role: "tester"}},
+				Checks: [][]string{{"check-project"}}},
 			Attempts: []domain.Attempt{{Provider: "codex", Model: domain.GPT6Sol, ReportedModel: domain.GPT6Sol, Effort: "low", ReportedEffort: "low",
 				Transport: "app-server", ContextBytes: 1200, Status: "succeeded", Validation: &passed, DurationMS: 200,
 				Usage: domain.Usage{Input: &input, Output: &output}}}}
@@ -65,6 +66,9 @@ func TestAdaptiveHistoryAttribution(t *testing.T) {
 	create("cancelled", func(t *domain.Task) { t.State = "cancelled"; t.Attempts[0].RoutingCohort = &cohort })
 	create("different-context", func(t *domain.Task) { t.Attempts[0].ContextBytes = 5000 })
 	create("different-project", func(t *domain.Task) { t.Repo = "/other" })
+	create("different-checks", func(t *domain.Task) { t.Config.Checks = [][]string{{"git", "diff", "--check"}} })
+	create("different-normalization", func(t *domain.Task) { t.Config.Routing.NormalizeGo = true })
+	create("self-hosting", func(t *domain.Task) { t.SelfHosting = true })
 	create("different-scope", func(t *domain.Task) {
 		t.Turns[0].Classification = &domain.Classification{Profile: domain.TaskProfile{Scope: domain.ScopeMultiFile}}
 	})

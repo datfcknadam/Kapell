@@ -3,6 +3,7 @@ package workflow
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"kapell/internal/domain"
 )
@@ -16,6 +17,9 @@ func TestAdaptiveModelSelectionUsesStoredFeedback(t *testing.T) {
 			input, output := int64(900), int64(100)
 			if r.Model == domain.GPT56Luna {
 				input = 400
+				time.Sleep(2 * time.Millisecond)
+			} else {
+				time.Sleep(12 * time.Millisecond)
 			}
 			return domain.Response{Text: "OK", Model: r.Model, Effort: r.Effort, Usage: domain.Usage{Input: &input, Output: &output}}, nil
 		}}}, nil
@@ -50,6 +54,12 @@ func TestAdaptiveModelSelectionUsesStoredFeedback(t *testing.T) {
 	if reason := chosen.Attempts[0].Reason; !strings.Contains(reason, "adaptive economy") || !strings.Contains(reason, "6/6 verified") {
 		t.Fatal(reason)
 	}
+	shadow := cfg
+	shadow.Routing.AdaptiveShadow = true
+	observed := run(shadow, "", domain.GPT6Luna)
+	if reason := observed.Attempts[0].Reason; !strings.Contains(reason, "shadow: adaptive economy") || !strings.Contains(reason, domain.GPT56Luna) {
+		t.Fatal(reason)
+	}
 	// Continue an accepted conversation. Its first-turn evidence must persist.
 	continued, err := e.Run(t.Context(), first.ID, Options{FollowUp: "Reply with exactly OK", Models: ModelOverride{ChatGPT: domain.GPT6Luna},
 		Resources: &domain.ResourceBudget{MaxTurns: 2}})
@@ -67,7 +77,7 @@ func TestAdaptiveModelSelectionUsesStoredFeedback(t *testing.T) {
 	limited := cfg
 	limited.Resources.AllowedModels = []string{domain.GPT6Luna}
 	run(limited, "", domain.GPT6Luna)
-	if len(calls) != 19 {
+	if len(calls) != 20 {
 		t.Fatalf("model selection dispatched extra provider turns: %d", len(calls))
 	}
 }
