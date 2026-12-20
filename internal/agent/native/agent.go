@@ -25,7 +25,7 @@ type Loop struct {
 }
 
 func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error) {
-	cfg := t.Config.Native.Defaults()
+	cfg := t.Native.ExecutionConfig(*t.Config.Native)
 	state := t.Native
 	step := hooks.Step
 	turns := hooks.Turns
@@ -81,7 +81,10 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 			t.Results[step+1] = result
 			state.ValidationRuns = append(state.ValidationRuns, result)
 			if len(t.Attempts) > 0 {
-				t.Attempts[len(t.Attempts)-1].Validation = &result.Passed
+				if result.Fingerprint == state.Fingerprint && (result.Passed || result.CheckFailure == "failed") {
+					passed := result.Passed
+					t.Attempts[len(t.Attempts)-1].Validation = &passed
+				}
 			}
 			state.Validate = false
 			if n := len(state.Diagnostics); n > 0 {
@@ -129,6 +132,11 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 		if err != nil {
 			return stop(err.Error())
 		}
+		prefix := 0
+		for prefix < min(len(prompt), len(state.Prompt)) && prompt[prefix] == state.Prompt[prefix] {
+			prefix++
+		}
+		state.SharedPrefixBytes = prefix
 		state.Prompt, state.EstimatedInput = prompt, estimate(prompt)
 		t.State = "implementing"
 		repairing, before := state.AwaitingRepair, turns()
@@ -311,13 +319,13 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 	s.ContextDecisions, s.PromptBudget = nil, nil
 	var fragments []fragment
 	prompt := instructions + "\n\nObjective:\n" + workspace.Clean(t.Handoff.Objective)
+	// Reserve the latest diagnostic, but put it after the reusable source
+	// context so a changing diagnostic does not invalidate the stable prefix.
+	suffix := ""
 	if s.Diagnosis != "" {
-		prompt += "\n\nValidation or edit diagnostic:\n" + s.Diagnosis
-		if snap.Diff != "" && fitsDiff(s, cfg.Context.Files) {
-			fragments = append(fragments, fragment{path: "git diff", text: workspace.Limit(snap.Diff, 1900), reason: "previous changes"})
-		}
+		suffix = "\n\nValidation or edit diagnostic:\n" + s.Diagnosis
 	}
-	if estimate(prompt) > cfg.Context.Max {
+	if estimate(prompt+suffix) > cfg.Context.Max {
 		return "", errors.New("native context policy cannot fit the instructions, objective and diagnostics")
 	}
 	if len(t.Handoff.Conversation) > 0 {
@@ -348,38 +356,48 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 			fragments = append(fragments, f)
 		}
 	}
-	if len(s.Requests) > 0 {
-		added := 0
-		for _, req := range s.Requests {
-			key := fmt.Sprintf("%s:%s:%q:%q:%q", snap.Fingerprint, req.Type, req.Path, req.Symbol, req.Query)
-			if slices.Contains(s.Seen, key) {
-				continue
-			}
-			if req.Type == "git_diff" && !fitsDiff(s, cfg.Context.Files) {
-				return "", errors.New("native diff exceeds the remaining file budget")
-			}
-			f, err := r.tool(ctx, req, snap)
-			if err != nil {
-				f = fragment{path: req.Path, symbol: req.Symbol, text: err.Error()}
-			}
-			f.reason, f.required = "requested "+req.Type, true
-			if f.fingerprint != "" && slices.ContainsFunc(fragments, func(existing fragment) bool {
-				return existing.path == f.path && existing.fingerprint == f.fingerprint &&
-					(existing.text == f.text || (existing.symbol != "" && existing.symbol == f.symbol && !existing.signature))
-			}) {
-				f = fragment{text: "Requested declaration is already present in the mandatory context.", reason: f.reason, required: true}
-			}
-			if f.fingerprint == "" {
-				f.text = workspace.Limit(workspace.Clean(f.text), 2400)
-			}
-			s.Seen = append(s.Seen, key)
-			s.Tools[req.Type]++
-			fragments = append(fragments, f)
-			added++
+	// Reconstruct previously requested evidence only for the same worktree
+	// fingerprint. A new edit invalidates old observations.
+	var delivered []domain.NativeRequest
+	if s.DeliveredFingerprint == snap.Fingerprint {
+		delivered = slices.Clone(s.Delivered)
+	}
+	added := 0
+	for _, req := range s.Requests {
+		key := fmt.Sprintf("%s:%s:%q:%q:%q", snap.Fingerprint, req.Type, req.Path, req.Symbol, req.Query)
+		if slices.Contains(s.Seen, key) || slices.Contains(delivered, req) {
+			continue
 		}
-		if added == 0 {
-			return "", errors.New("native requested only previously delivered context")
+		delivered = append(delivered, req)
+		s.Seen = append(s.Seen, key)
+		added++
+	}
+	if len(s.Requests) > 0 && added == 0 {
+		return "", errors.New("native requested only previously delivered context")
+	}
+	for _, req := range delivered {
+		if req.Type == "git_diff" && !fitsDiff(s, cfg.Context.Files) {
+			return "", errors.New("native diff exceeds the remaining file budget")
 		}
+		f, err := r.tool(ctx, req, snap)
+		if err != nil {
+			f = fragment{path: req.Path, symbol: req.Symbol, text: err.Error()}
+		}
+		f.reason, f.required = "requested "+req.Type, true
+		s.Tools[req.Type]++
+		if f.fingerprint != "" && slices.ContainsFunc(fragments, func(existing fragment) bool {
+			return existing.path == f.path && existing.fingerprint == f.fingerprint &&
+				(existing.text == f.text || (existing.symbol != "" && existing.symbol == f.symbol && !existing.signature))
+		}) {
+			f = fragment{text: "Requested declaration is already present in the mandatory context.", reason: f.reason, required: true}
+		}
+		if f.fingerprint == "" {
+			f.text = workspace.Limit(workspace.Clean(f.text), 2400)
+		}
+		fragments = append(fragments, f)
+	}
+	if s.Diagnosis != "" && snap.Diff != "" && fitsDiff(s, cfg.Context.Files) && !slices.ContainsFunc(delivered, func(req domain.NativeRequest) bool { return req.Type == "git_diff" }) {
+		fragments = append(fragments, fragment{path: "git diff", text: workspace.Limit(snap.Diff, 1900), reason: "previous changes"})
 	}
 	endAssembly := benchtrace.Start("assemble_context")
 	defer endAssembly()
@@ -438,7 +456,7 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 			decision.Reason += " — sensitive text cannot be sent as exact evidence"
 		case newFile && len(files) >= cfg.Context.Files:
 			decision.Reason += " — file budget"
-		case estimate(prompt+addition) > limit:
+		case estimate(prompt+addition+suffix) > limit:
 			decision.Reason += " — input budget"
 		default:
 			decision.Included = true
@@ -458,7 +476,8 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 			blocking = fmt.Sprintf("%s %s: %s", f.path, f.symbol, decision.Reason)
 		}
 	}
-	budget := promptBudget(prompt, estimate(requiredPrompt.String()))
+	prompt += suffix
+	budget := promptBudget(prompt, estimate(requiredPrompt.String()+suffix))
 	s.PromptBudget = &budget
 	if benchtrace.Enabled {
 		r.reportContext(prompt, sent)
@@ -470,6 +489,8 @@ func (r *repository) prompt(ctx context.Context, t *domain.Task, cfg domain.Nati
 		return "", errors.New("no regular tracked source files for native context")
 	}
 	s.Files = files
+	s.Delivered, s.DeliveredFingerprint = delivered, snap.Fingerprint
+	s.Requests = nil
 	return prompt, nil
 }
 

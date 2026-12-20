@@ -14,14 +14,21 @@ import (
 )
 
 type ModelOverride struct {
-	Mode     domain.ExecutionMode
-	ChatGPT  string
-	Codex    string
-	PlanOnly bool
+	Mode       domain.ExecutionMode
+	ChatGPT    string
+	Codex      string
+	PlanOnly   bool
+	SinglePass bool
 }
 
 // NewAuto selects only the stages needed by the current request.
 func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.Config, models ModelOverride) (domain.Task, error) {
+	if models.SinglePass {
+		if models.Mode != "" && models.Mode != domain.ExecutionNative {
+			return domain.Task{}, errors.New("single-pass requires native mode")
+		}
+		models.Mode = domain.ExecutionNative
+	}
 	if models.Mode != "" {
 		cfg.Execution = models.Mode
 	}
@@ -87,7 +94,7 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 			t.ExecutionStarted = started
 		}
 		if turn.Mode == domain.ExecutionNative {
-			t.Native = &domain.NativeState{}
+			t.Native = &domain.NativeState{SinglePass: models.SinglePass, ModelPinned: models.ChatGPT != "" || models.Codex != ""}
 		}
 		t.RepoHint = t.Repo
 		return e.createAuto(t, turn.Kind, complexity)
@@ -157,6 +164,12 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return err
 	}
 	cfg := t.Config
+	if models.SinglePass {
+		if models.Mode != "" && models.Mode != domain.ExecutionNative {
+			return errors.New("single-pass requires native mode")
+		}
+		models.Mode = domain.ExecutionNative
+	}
 	if models.Mode != "" {
 		cfg.Execution = models.Mode
 	}
@@ -210,7 +223,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	}
 	var nextNative *domain.NativeState
 	if turn.Mode == domain.ExecutionNative {
-		nextNative = &domain.NativeState{}
+		nextNative = &domain.NativeState{SinglePass: models.SinglePass, ModelPinned: models.ChatGPT != "" || models.Codex != ""}
 		if t.FinalFingerprint != "" {
 			nextNative.InitialFingerprint, nextNative.Fingerprint = t.FinalFingerprint, t.FinalFingerprint
 		}

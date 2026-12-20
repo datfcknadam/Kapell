@@ -72,30 +72,46 @@ type NativePromptBudget struct {
 }
 
 type NativeState struct {
-	Normalization      *Normalization          `json:"normalization,omitempty"`
-	ContextRequests    int                     `json:"context_requests,omitempty"`
-	RemainingTurns     *int                    `json:"remaining_provider_turns,omitempty"`
-	FailureDiff        string                  `json:"failure_diff,omitempty"`
-	PromptBudget       *NativePromptBudget     `json:"prompt_budget,omitempty"`
-	Diagnostics        []NativeDiagnostic      `json:"diagnostics,omitempty"`
-	ContextDecisions   []NativeContextDecision `json:"context_decisions,omitempty"`
-	ValidationRuns     []Result                `json:"validation_runs,omitempty"`
-	Fingerprint        string                  `json:"fingerprint,omitempty"`
-	InitialFingerprint string                  `json:"initial_fingerprint,omitempty"`
-	Prompt             string                  `json:"prompt,omitempty"`
-	Requests           []NativeRequest         `json:"requests,omitempty"`
-	Seen               []string                `json:"seen,omitempty"`
-	Files              []string                `json:"context_files,omitempty"`
-	Modified           []string                `json:"modified_files,omitempty"`
-	Diagnosis          string                  `json:"diagnosis,omitempty"`
-	Summary            string                  `json:"summary,omitempty"`
-	Escalation         string                  `json:"escalation,omitempty"`
-	Repairs            int                     `json:"repairs"`
-	Tools              map[string]int          `json:"tools,omitempty"`
-	EstimatedInput     int                     `json:"estimated_last_input_tokens,omitempty"`
-	AwaitingRepair     bool                    `json:"awaiting_repair,omitempty"`
-	Validate           bool                    `json:"validate,omitempty"`
-	Escalated          bool                    `json:"escalated,omitempty"`
+	SharedPrefixBytes    int                     `json:"shared_prefix_bytes,omitempty"`
+	SinglePass           bool                    `json:"single_pass,omitempty"`
+	ModelPinned          bool                    `json:"model_pinned,omitempty"`
+	Delivered            []NativeRequest         `json:"delivered_context,omitempty"`
+	DeliveredFingerprint string                  `json:"delivered_fingerprint,omitempty"`
+	Normalization        *Normalization          `json:"normalization,omitempty"`
+	ContextRequests      int                     `json:"context_requests,omitempty"`
+	RemainingTurns       *int                    `json:"remaining_provider_turns,omitempty"`
+	FailureDiff          string                  `json:"failure_diff,omitempty"`
+	PromptBudget         *NativePromptBudget     `json:"prompt_budget,omitempty"`
+	Diagnostics          []NativeDiagnostic      `json:"diagnostics,omitempty"`
+	ContextDecisions     []NativeContextDecision `json:"context_decisions,omitempty"`
+	ValidationRuns       []Result                `json:"validation_runs,omitempty"`
+	Fingerprint          string                  `json:"fingerprint,omitempty"`
+	InitialFingerprint   string                  `json:"initial_fingerprint,omitempty"`
+	Prompt               string                  `json:"prompt,omitempty"`
+	Requests             []NativeRequest         `json:"requests,omitempty"`
+	Seen                 []string                `json:"seen,omitempty"`
+	Files                []string                `json:"context_files,omitempty"`
+	Modified             []string                `json:"modified_files,omitempty"`
+	Diagnosis            string                  `json:"diagnosis,omitempty"`
+	Summary              string                  `json:"summary,omitempty"`
+	Escalation           string                  `json:"escalation,omitempty"`
+	Repairs              int                     `json:"repairs"`
+	Tools                map[string]int          `json:"tools,omitempty"`
+	EstimatedInput       int                     `json:"estimated_last_input_tokens,omitempty"`
+	AwaitingRepair       bool                    `json:"awaiting_repair,omitempty"`
+	Validate             bool                    `json:"validate,omitempty"`
+	Escalated            bool                    `json:"escalated,omitempty"`
+}
+
+// ExecutionConfig applies the per-turn single-pass limit without changing the saved project policy.
+func (s *NativeState) ExecutionConfig(c NativeConfig) NativeConfig {
+	c = c.Defaults()
+	if s.SinglePass {
+		c.Execution.Turns = 1
+		zero := 0
+		c.Execution.Repairs = &zero
+	}
+	return c
 }
 
 type NativeRequest struct {

@@ -50,6 +50,7 @@ func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 			fmt.Fprintln(cmd.ErrOrStderr(), "Task "+t.ID)
 			return runTask(cmd, e, t.ID, workflow.Options{})
 		})}
+	c.Flags().BoolVar(&models.SinglePass, "single-pass", false, "one Native model response followed by local validation")
 	c.Flags().BoolVar(&prepare, "prepare", false, "save the plan without calling a provider")
 	c.Flags().StringVar(&mode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
 	c.Flags().StringVar(&repo, "repo", ".", "target Git repository")

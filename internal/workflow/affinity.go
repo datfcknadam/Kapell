@@ -52,3 +52,32 @@ func affineSession(t *domain.Task, stage int, provider, model, effort, fingerpri
 	}
 	return ""
 }
+
+// verifiedRepair attributes a concrete local failure to the last completed
+// write of this turn, with the exact tree verified by the failing check.
+func verifiedRepair(t *domain.Task, stage int, fingerprint string) (domain.Attempt, bool) {
+	if fingerprint == "" {
+		return domain.Attempt{}, false
+	}
+	start := turnStart(t)
+	test := -1
+	for i := stage - 1; i >= start; i-- {
+		if t.Config.Workflow[i].Role != "tester" {
+			continue
+		}
+		r, ok := t.Results[i]
+		if !ok || r.Skipped || r.CheckFailure != "failed" || r.Passed || r.Fingerprint != fingerprint {
+			return domain.Attempt{}, false
+		}
+		test = i
+		break
+	}
+	for i := len(t.Attempts) - 1; test >= 0 && i >= 0; i-- {
+		a := t.Attempts[i]
+		if a.Step < start || a.Step >= test || !t.Config.Workflow[a.Step].Writes() {
+			continue
+		}
+		return a, a.Status == "succeeded"
+	}
+	return domain.Attempt{}, false
+}

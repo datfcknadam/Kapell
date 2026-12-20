@@ -104,7 +104,7 @@ func TestR16OneComparison(t *testing.T) {
 		if turns == 1 {
 			cfg.Native.Execution.Repairs = &zero
 		}
-		task, err := e.NewAuto(t.Context(), repo, objective, cfg, ModelOverride{Mode: mode, Codex: nativeModel})
+		task, err := e.NewAuto(t.Context(), repo, objective, cfg, ModelOverride{Mode: mode, Codex: nativeModel, SinglePass: mode == domain.ExecutionNative && turns == 1})
 		if err == nil {
 			task, err = e.Run(t.Context(), task.ID, Options{})
 			if err == nil && handoff && mode == domain.ExecutionNative && task.Native != nil && task.State == "waiting_for_user" &&
@@ -120,14 +120,41 @@ func TestR16OneComparison(t *testing.T) {
 		}
 		report := map[string]any{"scenario": scenario, "mode": mode, "task": task, "wall_ms": time.Since(started).Milliseconds(),
 			"provider_turns": providerTurns, "expected_path": expected}
-		var input int64
-		completeInput := len(task.Attempts) > 0
-		for _, a := range task.Attempts {
-			if a.Status == "not_started" || a.Usage.Input == nil {
-				completeInput = false
-				continue
+		// Record only fully measured totals. A missing provider field is
+		// unknown, and thread-total usage cannot be summed across turns.
+		usage := map[string]*int64{}
+		for name, value := range map[string]func(domain.Usage) *int64{
+			"input":           func(u domain.Usage) *int64 { return u.Input },
+			"cached":          func(u domain.Usage) *int64 { return u.Cached },
+			"uncached":        func(u domain.Usage) *int64 { return u.Uncached },
+			"output":          func(u domain.Usage) *int64 { return u.Output },
+			"reasoning":       func(u domain.Usage) *int64 { return u.Reasoning },
+			"model_responses": func(u domain.Usage) *int64 { return u.ModelResponses },
+		} {
+			var total int64
+			known := providerTurns > 0
+			for _, a := range task.Attempts {
+				if a.Status == "not_started" {
+					continue
+				}
+				n := value(a.Usage)
+				if n == nil || a.Usage.Scope == "thread_total" {
+					known = false
+					break
+				}
+				total += *n
 			}
-			input += *a.Usage.Input
+			if known {
+				usage[name] = &total
+			} else {
+				usage[name] = nil
+			}
+		}
+		report["observed_usage"] = usage
+		var input int64
+		completeInput := usage["input"] != nil
+		if completeInput {
+			input = *usage["input"]
 		}
 		if completeInput {
 			observed[mode] = input

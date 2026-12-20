@@ -110,3 +110,49 @@ func TestTextTargetEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestR23ContextEvidenceAndStablePrefix(t *testing.T) {
+	dir, rev, snap := editRepo(t, map[string]string{
+		"go.mod":    "module example.invalid/fixture\ngo 1.26\n",
+		"value.go":  "package fixture\nfunc Clamp(n int) int { return n }\n",
+		"extra.txt": "first requested evidence\n",
+		"other.txt": "second requested evidence\n",
+	})
+	r, err := openRepository(t.Context(), dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.root.Close()
+	cfg := domain.NativeConfig{}.Defaults()
+	s := &domain.NativeState{Tools: map[string]int{}}
+	task := &domain.Task{Worktree: dir, Revision: rev, Native: s, Handoff: domain.Handoff{Objective: "Fix Clamp in value.go."}}
+	first := domain.NativeRequest{Type: "read_file", Path: "extra.txt"}
+	second := domain.NativeRequest{Type: "read_file", Path: "other.txt"}
+	s.Requests = []domain.NativeRequest{first}
+	prompt, err := r.prompt(t.Context(), task, cfg, snap)
+	if err != nil || !strings.Contains(prompt, "first requested evidence") {
+		t.Fatalf("first evidence missing: %v", err)
+	}
+	s.Requests = []domain.NativeRequest{second}
+	more, err := r.prompt(t.Context(), task, cfg, snap)
+	if err != nil || !strings.Contains(more, "first requested evidence") || !strings.Contains(more, "second requested evidence") {
+		t.Fatalf("progressive evidence lost: %v", err)
+	}
+	if len(s.Delivered) != 2 || len(s.Requests) != 0 {
+		t.Fatalf("delivered context was not checkpointed: %+v", s.Delivered)
+	}
+	s.Diagnosis = "new validation failure"
+	diagnostic, err := r.prompt(t.Context(), task, cfg, snap)
+	if err != nil || !strings.HasSuffix(diagnostic, "new validation failure") || !strings.HasPrefix(diagnostic, instructions) {
+		t.Fatalf("diagnostic broke stable prefix: %v", err)
+	}
+	s.Requests = []domain.NativeRequest{first}
+	if _, err := r.prompt(t.Context(), task, cfg, snap); err == nil || !strings.Contains(err.Error(), "previously delivered") {
+		t.Fatalf("duplicate request should stop: %v", err)
+	}
+	s.Requests = nil
+	snap.Fingerprint = "different checkpoint"
+	if _, err := r.prompt(t.Context(), task, cfg, snap); err != nil || len(s.Delivered) != 0 {
+		t.Fatalf("old evidence was retained after checkpoint change: %v", err)
+	}
+}

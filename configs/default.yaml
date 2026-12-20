@@ -8,6 +8,7 @@ resources:
 routing:
   policy: economy
   adaptive: true
+  adaptive_stages: true
   adaptive_shadow: true
   native_first: true
   classifier:

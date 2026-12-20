@@ -17,7 +17,10 @@ func (s *Store) AdaptiveHistory(exclude string, cohort domain.ModelCohort) ([]do
 	}
 	rows, err := s.db.Query(`SELECT payload FROM tasks WHERE id != ?
 		AND (json_extract(CAST(payload AS TEXT),'$.attempts[0].routing_cohort') = ?
-		AND (json_extract(CAST(payload AS TEXT),'$.state') IN ('completed','failed') OR json_array_length(CAST(payload AS TEXT),'$.turns') > 1)
+		AND (json_extract(CAST(payload AS TEXT),'$.state') IN ('completed','failed') OR json_array_length(CAST(payload AS TEXT),'$.turns') > 1
+		OR (json_extract(CAST(payload AS TEXT),'$.state') = 'waiting_for_user'
+		AND json_extract(CAST(payload AS TEXT),'$.native.single_pass') = 1
+		AND json_extract(CAST(payload AS TEXT),'$.attempts[0].validation_passed') = 0))
 		OR (json_extract(CAST(payload AS TEXT),'$.state') IN ('completed','failed')
 		AND json_extract(CAST(payload AS TEXT),'$.kind') = ?
 		AND json_extract(CAST(payload AS TEXT),'$.complexity') = ?
@@ -68,6 +71,25 @@ func (s *Store) AdaptiveHistory(exclude string, cohort domain.ModelCohort) ([]do
 		if u := a.Usage; u.Scope != "thread_total" && u.Input != nil && u.Output != nil && *u.Input >= 0 && *u.Output >= 0 {
 			m.TokenSamples++
 			m.Tokens += *u.Input + *u.Output
+			m.InputTokens += *u.Input
+			m.OutputTokens += *u.Output
+			if u.Cached != nil && *u.Cached >= 0 && *u.Cached <= *u.Input {
+				m.CacheSamples++
+				m.CachedTokens += *u.Cached
+				m.UncachedTokens += *u.Input - *u.Cached
+			} else if u.Uncached != nil && *u.Uncached >= 0 && *u.Uncached <= *u.Input {
+				m.CacheSamples++
+				m.UncachedTokens += *u.Uncached
+				m.CachedTokens += *u.Input - *u.Uncached
+			}
+			if u.Reasoning != nil && *u.Reasoning >= 0 && *u.Reasoning <= *u.Output {
+				m.ReasoningSamples++
+				m.ReasoningTokens += *u.Reasoning
+			}
+		}
+		if u := a.Usage; u.Scope != "thread_total" && u.ModelResponses != nil && *u.ModelResponses >= 0 {
+			m.ResponseSamples++
+			m.ModelResponses += *u.ModelResponses
 		}
 		if a.DurationMS > 0 {
 			m.LatencySamples++
@@ -91,7 +113,9 @@ func (s *Store) AdaptiveHistory(exclude string, cohort domain.ModelCohort) ([]do
 
 func firstPassOutcome(t domain.Task, a domain.Attempt) (verified, attributable bool) {
 	completed := t.State == "completed"
-	if len(t.Turns) == 1 && !completed && t.State != "failed" {
+	singlePassFailure := len(t.Turns) == 1 && t.State == "waiting_for_user" &&
+		t.Turns[0].Mode == domain.ExecutionNative && t.Native != nil && t.Native.SinglePass && a.Validation != nil && !*a.Validation
+	if len(t.Turns) == 1 && !completed && t.State != "failed" && !singlePassFailure {
 		return false, false
 	}
 	attempts := len(t.Attempts)

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -318,6 +319,24 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 				return t, err
 			}
 		} else {
+			for i := range t.Attempts {
+				a := &t.Attempts[i]
+				if a.Step != turnStart(&t) || (a.Status != "running" && a.Status != "interrupted_write") {
+					continue
+				}
+				a.Status, a.FailureKind = "interrupted_write", "runtime_interrupted"
+				a.Failure = "Native inference stopped before a terminal result was recorded"
+				if opt.AcceptInterrupted {
+					return finish("waiting_for_user", "Native inference has no confirmed edit to accept; choose an authorized retry")
+				}
+				if !opt.RetryInterrupted {
+					return finish("waiting_for_user", "Native inference outcome is uncertain; inspect the task and choose --retry-interrupted")
+				}
+				a.Status = "retry_authorized"
+				if err := save(); err != nil {
+					return t, err
+				}
+			}
 			result, err := (nativeRuntime{engine: e}).Execute(runCtx, domain.ExecutionRequest{Task: &t, Checkpoint: save}, nil)
 			if requested.Load() || errors.Is(context.Cause(runCtx), ErrUserCancelled) {
 				return finish("cancelled", "task cancelled")
@@ -1214,6 +1233,22 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			chosen, decision = adapted, explanation
 		}
 	}
+	// The current tree and a failed local check provide the repair signal.
+	// Provider errors and uncertain executions do not qualify for this cascade.
+	if policy.AdaptiveStages && t.Automatic && step.Role == "fixer" && step.Model == "" && retry == 0 {
+		if previous, ok := verifiedRepair(t, i, before); ok {
+			approval := "never"
+			if e.OnApproval != nil && t.Config.ApprovalPolicy != "never" {
+				approval = "on-request"
+			}
+			session := affineSession(t, i, previous.Provider, previous.Model, previous.Effort, before, len(prompt))
+			warm := session != "" && previous.Usage.Cached != nil && *previous.Usage.Cached > 0 &&
+				canReuseApprovalSession(t, previous.Provider, session, approval)
+			if candidate, explanation, ok := router.Repair(ranked, policy, previous, warm, len(prompt)); ok {
+				chosen, decision = candidate, explanation
+			}
+		}
+	}
 	key := chosen.Name + "\x00" + chosen.Model.ID
 	effort := chosen.Effort
 	past := stats[chosen.Name+"\x00"+chosen.Model.ID+"\x00"+chosen.Transport+"\x00"+kind]
@@ -1232,6 +1267,7 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		break
 	}
 	session := sessions[key]
+	originalPromptBytes := len(prompt)
 	transport := chosen.Transport
 	approvalPolicy := ""
 	if transport == "app-server" {
@@ -1255,6 +1291,10 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	q := quotaBefore[chosen.Name]
 	runtime := providerRuntime{id: t.Config.Providers[chosen.Name].Kind + "/" + transport, provider: registry[chosen.Name]}
 	a := domain.Attempt{Kind: kind, Runtime: runtime.ID(), QuotaBefore: &q, Step: i, Transport: transport, ApprovalPolicy: approvalPolicy, SessionReused: session != "", Reservation: chosen.Reservation, Provider: chosen.Name, Model: chosen.Model.ID, Effort: effort, Reason: reason, Started: time.Now(), Status: "running", Before: before, ContextBytes: len(prompt)}
+	if transport == "app-server" && t.Automatic && step.Writes() {
+		a.ContextHashes = promptContextHashes(prompt)
+		a.ContextOmittedBytes = max(0, originalPromptBytes-len(prompt))
+	}
 	if comparable && len(t.Attempts) == 0 && !a.SessionReused {
 		a.RoutingCohort = &cohort
 	}
@@ -1478,7 +1518,9 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 		if s.Role == "tester" {
 			h.TestResults = []string{workspace.Limit(r.Text, 2200)}
 		} else if s.Role == "planner" || s.Role == "analyst" || s.Role == "implementer" || s.Role == "fixer" {
-			h.Decisions = append(h.Decisions, workspace.Limit(r.Text, 1800))
+			if failed, ok := verifiedRepair(t, i, snap.Fingerprint); !t.Config.Routing.AdaptiveStages || step.Role != "fixer" || !ok || j != failed.Step {
+				h.Decisions = append(h.Decisions, workspace.Limit(r.Text, 1800))
+			}
 		} else if !r.Passed {
 			h.KnownIssues = []string{workspace.Limit(r.Text, 1400)}
 		}
@@ -1559,20 +1601,52 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 
 // A verified reused thread already contains its own previous write summaries.
 // Keep the current objective, constraints, tests and other providers' findings.
+func promptHandoff(prompt string) (prefix string, h domain.Handoff, suffix string, ok bool) {
+	prefix, data, ok := strings.Cut(prompt, "\n")
+	if !ok {
+		return prefix, h, "", false
+	}
+	decoder := json.NewDecoder(strings.NewReader(data))
+	if decoder.Decode(&h) != nil {
+		return prefix, h, "", false
+	}
+	return prefix, h, data[decoder.InputOffset():], true
+}
+
+func snippetHash(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+}
+
+func promptContextHashes(prompt string) map[string]string {
+	_, h, _, ok := promptHandoff(prompt)
+	if !ok || len(h.Snippets) == 0 {
+		return nil
+	}
+	hashes := make(map[string]string, len(h.Snippets))
+	for path, text := range h.Snippets {
+		hashes[path] = snippetHash(text)
+	}
+	return hashes
+}
+
 func compactSessionPrompt(t *domain.Task, provider, session, prompt string) string {
 	turn := currentTurn(t)
 	if turn == nil || turn.Mode == "" {
 		return prompt
 	}
-	prefix, data, ok := strings.Cut(prompt, "\n")
-	var h domain.Handoff
-	if !ok || json.Unmarshal([]byte(data), &h) != nil {
+	prefix, h, suffix, ok := promptHandoff(prompt)
+	if !ok {
 		return prompt
 	}
 	known := make(map[string]bool)
 	for _, a := range t.Attempts {
 		if a.Provider == provider && a.Session == session && a.Status == "succeeded" && t.Config.Workflow[a.Step].Writes() {
 			known[workspace.Limit(t.Results[a.Step].Text, 1800)] = true
+			for path, hash := range a.ContextHashes {
+				if snippet, exists := h.Snippets[path]; exists && snippetHash(snippet) == hash {
+					delete(h.Snippets, path)
+				}
+			}
 		}
 	}
 	h.Decisions = slices.DeleteFunc(h.Decisions, func(s string) bool { return known[s] })
@@ -1580,7 +1654,7 @@ func compactSessionPrompt(t *domain.Task, provider, session, prompt string) stri
 	if err != nil {
 		return prompt
 	}
-	return prefix + "\n" + string(encoded)
+	return prefix + "\n" + string(encoded) + suffix
 }
 
 func unique(items []string) []string {

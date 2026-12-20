@@ -32,7 +32,7 @@ func nativeEligibility(ctx context.Context, repo, revision, objective string, cf
 	if policy.Enabled != nil && !*policy.Enabled {
 		reasons = append(reasons, "native is disabled")
 	}
-	if cfg.Routing.Profile() != "economy" || !cfg.Resources.AllowsModel(nativeModel) || cfg.Routing.Excluded(nativeModel) ||
+	if cfg.Routing.Profile() != "economy" || !cfg.Resources.AllowsModel(nativeModel) || cfg.Routing.Excluded(nativeModel) || !slices.Contains(cfg.Routing.Preferred(), nativeModel) ||
 		!cfg.Resources.AllowsTransport("responses") || cfg.Resources.Routing(cfg.Routing).EffortLimit() < domain.AutomaticEffortLevel(nativeEffort) ||
 		(models.ChatGPT != "" && models.ChatGPT != nativeModel) || (models.Codex != "" && models.Codex != nativeModel) {
 		reasons = append(reasons, "native economy model, effort or transport is outside policy")

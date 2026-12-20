@@ -51,3 +51,28 @@ func TestAdaptiveDecisionProfiles(t *testing.T) {
 		})
 	}
 }
+
+func TestR23AdaptiveRejectsCostComponentRegression(t *testing.T) {
+	baseline := Candidate{Name: "codex", Transport: "app-server", Model: domain.Model{ID: sol6}, Effort: "low"}
+	alternative := Candidate{Name: "codex", Transport: "app-server", Model: domain.Model{ID: sol62}, Effort: "low"}
+	base := domain.ModelEvidence{Provider: "codex", Model: sol6, Transport: "app-server", Effort: "low",
+		Samples: 6, Verified: 6, TokenSamples: 6, Tokens: 6000, CacheSamples: 6, UncachedTokens: 600, OutputTokens: 600,
+		LatencySamples: 6, LatencyMS: 6000}
+	alt := base
+	alt.Model, alt.Tokens, alt.LatencyMS = sol62, 3600, 3600
+	policy := domain.RoutingPolicy{AdaptiveStages: true}
+	for _, tc := range []struct {
+		uncached, output int64
+		want             string
+	}{
+		{700, 600, sol6},
+		{400, 700, sol6},
+		{400, 500, sol62},
+	} {
+		alt.UncachedTokens, alt.OutputTokens = tc.uncached, tc.output
+		chosen, _ := Adapt([]Candidate{baseline, alternative}, policy, []domain.ModelEvidence{base, alt})
+		if chosen.Model.ID != tc.want {
+			t.Fatalf("case %+v: %s", tc, chosen.Model.ID)
+		}
+	}
+}

@@ -27,7 +27,8 @@ func FirstPassCohort(t *Task, step, contextBytes int) (ModelCohort, bool) {
 	}
 	turn, role := t.Turns[0], t.Config.Workflow[step].Role
 	if !(turn.Mode == ExecutionFast && (role == "analyst" || role == "reviewer") ||
-		turn.Mode == ExecutionDirect && role == "implementer") {
+		turn.Mode == ExecutionDirect && role == "implementer" ||
+		turn.Mode == ExecutionNative && role == "implementer" && t.Native != nil && t.Native.SinglePass && t.Config.Native != nil) {
 		return ModelCohort{}, false
 	}
 	band := 512
@@ -36,7 +37,7 @@ func FirstPassCohort(t *Task, step, contextBytes int) (ModelCohort, bool) {
 	}
 	cohort := ModelCohort{Mode: turn.Mode, Kind: t.Kind, Role: role, Complexity: t.Complexity,
 		Repository: t.Repo, ContextBand: band}
-	if turn.Mode == ExecutionDirect {
+	if turn.Mode == ExecutionDirect || turn.Mode == ExecutionNative {
 		if t.SelfHosting || len(t.Config.Checks) == 0 {
 			return ModelCohort{}, false
 		}
@@ -44,6 +45,13 @@ func FirstPassCohort(t *Task, step, contextBytes int) (ModelCohort, bool) {
 			Checks      [][]string
 			NormalizeGo bool
 		}{t.Config.Checks, t.Config.Routing.NormalizeGo})
+		if turn.Mode == ExecutionNative {
+			// Single-pass Native has its own comparable validation and prompt limits.
+			validation, _ = json.Marshal(struct {
+				Checks [][]string
+				Native NativeConfig
+			}{t.Config.Checks, t.Native.ExecutionConfig(*t.Config.Native)})
+		}
 		digest := sha256.Sum256(validation)
 		cohort.ValidationKey = hex.EncodeToString(digest[:])
 	}
@@ -76,14 +84,23 @@ func SavedFirstPassCohort(t *Task) (ModelCohort, bool) {
 // ModelEvidence counts only attributable first-pass outcomes. Usage is summed
 // across successful and unsuccessful observations; missing measurements remain missing.
 type ModelEvidence struct {
-	Provider       string `json:"provider"`
-	Model          string `json:"model"`
-	Transport      string `json:"transport"`
-	Effort         string `json:"effort"`
-	Samples        int64  `json:"samples"`
-	Verified       int64  `json:"verified"`
-	TokenSamples   int64  `json:"token_samples"`
-	Tokens         int64  `json:"tokens"`
-	LatencySamples int64  `json:"latency_samples"`
-	LatencyMS      int64  `json:"latency_ms"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	Transport        string `json:"transport"`
+	Effort           string `json:"effort"`
+	Samples          int64  `json:"samples"`
+	Verified         int64  `json:"verified"`
+	TokenSamples     int64  `json:"token_samples"`
+	Tokens           int64  `json:"tokens"`
+	InputTokens      int64  `json:"input_tokens"`
+	OutputTokens     int64  `json:"output_tokens"`
+	CacheSamples     int64  `json:"cache_samples"`
+	CachedTokens     int64  `json:"cached_tokens"`
+	UncachedTokens   int64  `json:"uncached_tokens"`
+	ReasoningSamples int64  `json:"reasoning_samples"`
+	ReasoningTokens  int64  `json:"reasoning_tokens"`
+	ResponseSamples  int64  `json:"response_samples"`
+	ModelResponses   int64  `json:"model_responses"`
+	LatencySamples   int64  `json:"latency_samples"`
+	LatencyMS        int64  `json:"latency_ms"`
 }

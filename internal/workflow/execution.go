@@ -67,13 +67,23 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		if hint == domain.ExecutionDeep {
 			return turn, 0, nil, fmt.Errorf("native requires a localized code change; use direct or deep")
 		}
-		if models.ChatGPT != "" && models.ChatGPT != nativeModel || models.Codex != "" && models.Codex != nativeModel {
+		model := nativeModel
+		if cfg.Routing.AdaptiveStages {
+			if models.ChatGPT != "" && models.Codex != "" && models.ChatGPT != models.Codex {
+				return turn, 0, nil, fmt.Errorf("native requires one explicit model")
+			}
+			if models.ChatGPT != "" {
+				model = models.ChatGPT
+			} else if models.Codex != "" {
+				model = models.Codex
+			}
+		} else if models.ChatGPT != "" && models.ChatGPT != nativeModel || models.Codex != "" && models.Codex != nativeModel {
 			return turn, 0, nil, fmt.Errorf("native currently uses %s with low effort", nativeModel)
 		}
-		if cfg.Routing.Excluded(nativeModel) {
-			return turn, 0, nil, fmt.Errorf("native model %s is excluded by routing policy", nativeModel)
+		if cfg.Routing.Excluded(model) || !slices.Contains(cfg.Routing.Preferred(), model) {
+			return turn, 0, nil, fmt.Errorf("native model %s is outside routing policy", model)
 		}
-		turn.WriteModel = nativeModel
+		turn.WriteModel = model
 	}
 	if turn.Mode != domain.ExecutionFast {
 		if len(cfg.Checks) == 0 {
@@ -113,7 +123,11 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 	if turn.Mode == domain.ExecutionDeep {
 		complexity = max(3, complexity)
 	}
-	return turn, complexity, executionSteps(turn.Mode, kind, review, models), nil
+	steps := executionSteps(turn.Mode, kind, review, models)
+	if turn.Mode == domain.ExecutionNative {
+		steps[0].Model = turn.WriteModel
+	}
+	return turn, complexity, steps, nil
 }
 
 func executionHint(objective, kind string, complexity int) (mode domain.ExecutionMode, review bool) {

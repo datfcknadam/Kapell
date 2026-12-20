@@ -91,6 +91,113 @@ func TestCompactPasteEditing(t *testing.T) {
 	}
 }
 
+func tuiGoFixture(t *testing.T) (string, string) {
+	t.Helper()
+	repo := t.TempDir()
+	path := filepath.Join(repo, "value.go")
+	const source = `package fixture
+
+func Clamp(n int)int{return n}
+
+type A struct{}
+type B struct{}
+
+func (A) Count() {}
+func (B) Count() {}
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("value.go", filepath.Join(repo, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "--", "value.go", "link.go"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "base"},
+	} {
+		if _, err := workspace.Git(t.Context(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repo, path
+}
+
+func TestConversationLocalGoCommands(t *testing.T) {
+	repo, path := tuiGoFixture(t)
+	const draftSource = "package fixture\nfunc Unsaved() {}\n"
+	if err := os.WriteFile(path, []byte(draftSource), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ command, want string }{
+		{"/decl Clamp value.go", "value.go:3:6"},
+		{"/decl Count value.go", "Found 2 declarations"},
+		{"/decl Unsaved value.go", "No declaration"},
+		{"/format-go value.go", "func Clamp(n int) int { return n }"},
+		{"/format-go link.go", "is not a regular Go file"},
+		{"/format-go ../value.go", "repository-relative path"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			m := newConversation(t.Context(), workflow.Engine{}, repo)
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.command), Paste: true})
+			_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			got := m.notice
+			if cmd != nil {
+				m.Update(cmd())
+				got = m.details
+			}
+			if !strings.Contains(got, tc.want) || m.updates != nil || m.task.ID != "" {
+				t.Fatalf("local command result %q, task %q", got, m.task.ID)
+			}
+		})
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != draftSource {
+		t.Fatalf("working file changed: %q, %v", data, err)
+	}
+}
+
+func TestConversationNativeCommandRespectsModelBudget(t *testing.T) {
+	repo, _ := tuiGoFixture(t)
+	root := t.TempDir()
+	store, err := storage.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	m := newConversation(t.Context(), workflow.Engine{Dir: root, Store: store}, repo)
+	m.policy, m.explicit = filepath.Join(root, "config.yaml"), true
+	const config = `execution_mode: auto
+context_bytes: 8192
+resources:
+  allowed_models: [gpt-6-luna]
+routing:
+  classifier:
+    mode: off
+workflow:
+  - role: tester
+    provider: local
+checks:
+  - [git, diff, --check]
+`
+	if err := os.WriteFile(m.policy, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const objective = "Fix Clamp in value.go."
+	m.editor.SetValue("/native " + objective)
+	_, wait := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if wait == nil {
+		t.Fatalf("native command did not start: %s", m.notice)
+	}
+	m.work.Wait()
+	update := wait().(runUpdate)
+	if update.err != nil || update.task.State != "waiting_for_budget" || len(update.task.Attempts) != 0 ||
+		len(update.task.Turns) != 1 || update.task.Turns[0].Mode != domain.ExecutionNative ||
+		update.task.Turns[0].Objective != objective || update.task.Native == nil || !update.task.Native.SinglePass {
+		t.Fatalf("native route: state=%s attempts=%d turns=%+v err=%v",
+			update.task.State, len(update.task.Attempts), update.task.Turns, update.err)
+	}
+}
+
 func TestConversationFirstRunGolden(t *testing.T) {
 	m := newConversation(context.Background(), workflow.Engine{}, "/project")
 	got := m.content()

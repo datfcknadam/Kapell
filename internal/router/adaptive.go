@@ -63,6 +63,20 @@ func Adapt(ranked []Candidate, policy domain.RoutingPolicy, history []domain.Mod
 		if rate < max(0.8, baseRate) || reliability(observed)+0.05 < reliability(base) {
 			continue
 		}
+		// With complete component measurements, reject apparent total-token
+		// savings that increase uncached input or output per verified task.
+		// Subscription quota has no known conversion from token components.
+		if policy.AdaptiveStages && policy.Profile() != "quality" && base.Verified > 0 {
+			multiplier := float64(observed.Verified) / float64(base.Verified)
+			if base.CacheSamples == base.Samples && observed.CacheSamples == observed.Samples &&
+				float64(observed.UncachedTokens) > float64(base.UncachedTokens)*multiplier {
+				continue
+			}
+			if base.TokenSamples == base.Samples && observed.TokenSamples == observed.Samples &&
+				float64(observed.OutputTokens) > float64(base.OutputTokens)*multiplier {
+				continue
+			}
+		}
 		tokens := perVerified(observed.Tokens, observed.TokenSamples, observed)
 		latency := perVerified(observed.LatencyMS, observed.LatencySamples, observed)
 		gain := 0.0

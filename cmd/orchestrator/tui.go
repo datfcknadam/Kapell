@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +120,10 @@ type runUpdate struct {
 	saved     bool
 	clearText bool
 	at        time.Time
+}
+
+type localGoResult struct {
+	text string
 }
 
 // runMailbox retains the latest durable snapshot while coalescing repaints.
@@ -257,6 +264,9 @@ var palette = []struct{ name, explanation string }{
 	{"/editor", "Edit the draft in VISUAL or EDITOR"},
 	{"/clear", "Start a fresh conversation and clear the draft"},
 	{"/exit", "Exit Kapell"},
+	{"/decl", "Find a Go declaration in a file at project HEAD"},
+	{"/format-go", "Preview Go formatting for a file at project HEAD"},
+	{"/native", "Run a localized change with one Native response"},
 }
 
 func newConversation(ctx context.Context, e workflow.Engine, project string) *conversation {
@@ -406,6 +416,12 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.draftSelected = false
 			m.editor.SetValue(safeText(msg.value))
 			m.pasted = true
+		}
+	case localGoResult:
+		m.verifying = false
+		if m.panel == "/verification" {
+			m.details = msg.text
+			m.contentDirty = true
 		}
 	case clipboardResult:
 		if msg.err != nil {
@@ -678,9 +694,24 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			value := m.editor.Value()
 			if strings.TrimSpace(value) != "" {
-				if (m.paletteOpen || !m.pasted) && strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \t\n") {
+				command, argument, hasArgument := strings.Cut(value, " ")
+				switch {
+				case hasArgument && (command == "/decl" || command == "/format-go"):
+					cmd = m.startLocalGo(command, argument)
+				case hasArgument && command == "/native":
+					if strings.TrimSpace(argument) == "" {
+						m.notice = "Usage: /native <localized change objective>"
+					} else {
+						cmd = m.startWithOptions(argument, false, workflow.Options{
+							Models: workflow.ModelOverride{Mode: domain.ExecutionNative, SinglePass: true},
+						}, false)
+						if cmd != nil {
+							m.submitted = value
+						}
+					}
+				case !m.pasted && strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \t\n"):
 					m.notice = "Unknown command. Edit it or press Esc to close the palette."
-				} else {
+				default:
 					cmd = m.start(value, false)
 				}
 			}
@@ -751,6 +782,119 @@ func waitRun(ctx context.Context, b *runMailbox) tea.Cmd {
 			b.next = runUpdate{}
 			return update
 		}
+	}
+}
+
+func (m *conversation) startLocalGo(command, argument string) tea.Cmd {
+	if m.updates != nil || m.verifying {
+		m.notice = "Wait for active work before running a local Go command."
+		return nil
+	}
+	name, path := "", strings.TrimSpace(argument)
+	if command == "/decl" {
+		name, path, _ = strings.Cut(path, " ")
+		path = strings.TrimSpace(path)
+		if !token.IsIdentifier(name) || name == "_" {
+			m.notice = "Usage: /decl <identifier> <Go file>"
+			return nil
+		}
+	}
+	if !filepath.IsLocal(path) || filepath.ToSlash(filepath.Clean(path)) != path ||
+		filepath.Ext(path) != ".go" || strings.ContainsAny(path, "\r\n\x00") || workspace.Sensitive(path) {
+		m.notice = "Use a repository-relative path to a non-sensitive Go file."
+		return nil
+	}
+	m.editor.Reset()
+	m.pasted, m.draftSelected = false, false
+	m.notice = ""
+	m.details = "Reading Go source from project HEAD…"
+	m.openPanel("/verification")
+	m.verifying = true
+	ctx, project := m.ctx, m.project
+	return func() tea.Msg {
+		result, err := localGo(ctx, project, path, name)
+		if err != nil {
+			result = err.Error()
+		}
+		return localGoResult{text: workspace.Clean(result)}
+	}
+}
+
+func localGo(ctx context.Context, project, path, name string) (string, error) {
+	// Resolve the repository root and pin its current revision before reading.
+	root, revision, err := workspace.Locate(ctx, project)
+	if err != nil {
+		return "", err
+	}
+	// A tree entry exposes the mode before Git reads the blob.
+	entry, err := workspace.Git(ctx, root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
+	if err != nil {
+		return "", err
+	}
+	meta, listed, _ := strings.Cut(entry, "\t")
+	fields := strings.Fields(meta)
+	if listed != path+"\x00" || len(fields) != 3 ||
+		(fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" {
+		return "", fmt.Errorf("%s is not a regular Go file in project HEAD", path)
+	}
+	source, err := workspace.Git(ctx, root, "cat-file", "blob", fields[2])
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		formatted, err := workspace.FormatGo(path, source)
+		if err != nil {
+			return "", err
+		}
+		if formatted == source {
+			return fmt.Sprintf("%s is already formatted in project HEAD.", path), nil
+		}
+		const previewBytes = 16000
+		if len(formatted) > previewBytes {
+			formatted = workspace.Limit(formatted, previewBytes) + "\n[preview truncated]"
+		}
+		return "Formatted preview from project HEAD\n\n" + formatted, nil
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, source, parser.SkipObjectResolution)
+	if err != nil {
+		return "", err
+	}
+	var matches []token.Position
+	add := func(id *ast.Ident) {
+		if id.Name == name {
+			matches = append(matches, fset.PositionFor(id.Pos(), false))
+		}
+	}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			add(d.Name)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					add(s.Name)
+				case *ast.ValueSpec:
+					for _, id := range s.Names {
+						add(id)
+					}
+				}
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return fmt.Sprintf("No declaration of %s in %s at project HEAD.", name, path), nil
+	case 1:
+		return fmt.Sprintf("%s is declared at %s (project HEAD).", name, matches[0]), nil
+	default:
+		var result strings.Builder
+		fmt.Fprintf(&result, "Found %d declarations of %s at project HEAD. Refine the request.\n", len(matches), name)
+		for _, match := range matches[:min(len(matches), 20)] {
+			fmt.Fprintln(&result, match)
+		}
+		return result.String(), nil
 	}
 }
 
@@ -859,7 +1003,7 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 			var cfg domain.Config
 			cfg, err = readAutoConfig(policy, explicit)
 			if err == nil {
-				task, err = e.NewAuto(ctx, project, prompt, cfg, workflow.ModelOverride{})
+				task, err = e.NewAuto(ctx, project, prompt, cfg, options.Models)
 			}
 			saved = err == nil
 			if !saved {
@@ -913,6 +1057,12 @@ func (m *conversation) command(name string) tea.Cmd {
 	switch name {
 	case "/exit":
 		return tea.Quit
+	case "/decl":
+		m.notice = "Usage: /decl <identifier> <Go file>"
+	case "/format-go":
+		m.notice = "Usage: /format-go <Go file>"
+	case "/native":
+		m.notice = "Usage: /native <localized change objective>"
 	case "/config":
 		return m.openSettings(false)
 	case "/limits":
