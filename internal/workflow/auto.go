@@ -68,7 +68,7 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	}
 	mode, _ := executionHint(objective, kind, complexity)
 	var root, revision string
-	if cfg.Execution == domain.ExecutionLocal || (mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) || repositoryRead(kind) {
+	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || (mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) || repositoryRead(kind)) {
 		root, revision, err = workspace.Locate(ctx, repo)
 		if err != nil {
 			if ctx.Err() != nil || record == nil || kind != repositorySearchKind {
@@ -200,7 +200,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		mode = cfg.Execution
 	}
 	root, revision := t.Repo, t.Revision
-	if (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
+	if kind != domain.KindLargestFile && (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
 		root, revision, err = workspace.Locate(ctx, t.RepoHint)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -271,7 +271,7 @@ func conversation(t *domain.Task, budget int) []domain.Exchange {
 		for i := t.Turns[j+1].Start - 1; i >= turn.Start; i-- {
 			r, ok := t.Results[i]
 			role := t.Config.Workflow[i].Role
-			if ok && !r.Skipped && (role == "implementer" || role == "fixer" || role == "analyst" || role == "reviewer") {
+			if ok && !r.Skipped && (role == "implementer" || role == "fixer" || role == "analyst" || role == "reviewer" || turn.Kind == domain.KindLargestFile && role == "tester") {
 				ex.Result = workspace.Limit(workspace.Clean(r.Text), min(800, budget-len(ex.Request)-64))
 				break
 			}

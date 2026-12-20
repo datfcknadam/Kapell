@@ -73,6 +73,14 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 	if settings.Mode == "" || settings.Mode == "off" {
 		return
 	}
+	if kind == domain.KindLargestFile {
+		record = &domain.Classification{
+			Source: "heuristic", Reason: "deterministic_local_operation",
+			Profile: domain.TaskProfile{Intent: domain.IntentOperations, Complexity: domain.ComplexityLow,
+				Scope: domain.ScopeNone, Risk: "low", Capabilities: []string{"read", "command"}},
+		}
+		return
+	}
 	input := classificationContext(ctx, project, objective, previous, *settings.WithContext)
 	used := 0
 	if previous != nil {

@@ -124,6 +124,10 @@ func (m *conversation) completionSummary() string {
 	if t.Message != "" && t.Message != "workflow completed" {
 		fmt.Fprintln(&b, safeText(friendly(t.Message)))
 	}
+	if t.Kind == domain.KindLargestFile {
+		fmt.Fprintln(&b, m.theme.muted.Render("Local filesystem search · 0 provider turns"))
+		return b.String()
+	}
 	fmt.Fprintln(&b, m.theme.heading.Render("Changes"))
 	if m.changeSummary != "" {
 		fmt.Fprintln(&b, "  "+m.changeSummary)

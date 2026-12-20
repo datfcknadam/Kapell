@@ -291,7 +291,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 			return t, err
 		}
 	}
-	if t.Worktree != "" && t.Kind != "text" {
+	if t.Worktree != "" && t.Kind != "text" && t.Kind != domain.KindLargestFile {
 		endPrepare := benchtrace.Start("worktree_prepare")
 		err := workspace.Prepare(runCtx, t.Repo, t.Revision, t.Worktree)
 		endPrepare()
@@ -305,7 +305,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 			return t, err
 		}
 	}
-	if t.SelfHosting && t.Kind != "text" {
+	if t.SelfHosting && t.Kind != "text" && t.Kind != domain.KindLargestFile {
 		if err := workspace.SelfChanges(runCtx, t.Worktree, t.Revision); err != nil {
 			return finish("failed", err.Error())
 		}
@@ -459,7 +459,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		if err != nil {
 			return t, err
 		}
-		if t.SelfHosting {
+		if t.SelfHosting && t.Kind != domain.KindLargestFile {
 			if err := workspace.SelfChanges(runCtx, t.Worktree, t.Revision); err != nil {
 				return finish("failed", err.Error())
 			}
@@ -570,6 +570,17 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 				}
 				result := execution.Verification
 				t.Results[i] = result
+				if t.Kind == domain.KindLargestFile {
+					e.log(t, fmt.Sprintf("local filesystem search passed=%t", result.Passed))
+					if !result.Passed {
+						t.Message = result.Text
+						return "failed", save()
+					}
+					if err := save(); err != nil {
+						return "", err
+					}
+					continue
+				}
 				for j := len(t.Attempts) - 1; j >= 0; j-- {
 					a := &t.Attempts[j]
 					if a.Step < turnStart(t) {

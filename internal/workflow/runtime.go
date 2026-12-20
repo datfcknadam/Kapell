@@ -3,8 +3,11 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
 	"kapell/internal/domain"
+	"kapell/internal/workspace"
 )
 
 type providerRuntime struct {
@@ -36,6 +39,20 @@ func (localRuntime) Capabilities() domain.Capabilities {
 func (localRuntime) Execute(ctx context.Context, req domain.ExecutionRequest, _ domain.EventSink) (domain.ExecutionResult, error) {
 	if req.Task == nil {
 		return domain.ExecutionResult{}, errors.New("local verification requires a task")
+	}
+	if req.Task.Automatic && req.Task.Kind == domain.KindLargestFile {
+		started := time.Now()
+		probe, cancel := context.WithTimeout(ctx, timeout(req.Step, req.Task.Config.Resources))
+		defer cancel()
+		file, err := workspace.FindLargestFile(probe)
+		result := domain.Result{DurationMS: time.Since(started).Milliseconds(), Passed: err == nil}
+		if err != nil {
+			result.Text, result.CheckFailure = workspace.Clean(err.Error()), "unavailable"
+		} else {
+			result.Text = workspace.Clean(fmt.Sprintf("Largest accessible regular file (logical size):\n%s\n%d bytes (%.3f GiB)\nLocal disk mounts checked: %d\nFilesystem traversal/stat error messages: %d",
+				file.Path, file.Bytes, float64(file.Bytes)/(1<<30), file.Mounts, file.ErrorMessages))
+		}
+		return domain.ExecutionResult{Verification: result}, ctx.Err()
 	}
 	result := checks(ctx, req.Task, req.Step)
 	return domain.ExecutionResult{Verification: result}, ctx.Err()

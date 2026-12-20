@@ -1052,3 +1052,22 @@ func TestSettingsEnumSelection(t *testing.T) {
 		t.Fatalf("enum values not saved: %+v %v", cfg, err)
 	}
 }
+
+func TestConversationLocalLargestFileResult(t *testing.T) {
+	m := newConversation(t.Context(), workflow.Engine{}, "/project")
+	m.task = domain.Task{
+		ID: "local-search", State: "completed", Kind: domain.KindLargestFile,
+		Turns:   []domain.Turn{{Objective: "найти самый большой файл на компьютере", Kind: domain.KindLargestFile, Mode: domain.ExecutionLocal}},
+		Config:  domain.Config{Workflow: []domain.Step{{Role: "tester", Provider: "local"}}, Checks: [][]string{{"go", "test", "./..."}}},
+		Results: map[int]domain.Result{0: {Passed: true, Text: "Largest accessible regular file:\n/tmp/large.bin\n50 bytes"}},
+	}
+	got := m.conversationContent()
+	for _, want := range []string{"Local search", "/tmp/large.bin", "50 bytes", "0 provider turns"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "✓ go test") || strings.Contains(got, "Checks passed") {
+		t.Fatalf("search was reported as repository verification: %s", got)
+	}
+}

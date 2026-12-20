@@ -333,3 +333,8 @@ go test -tags livebench ./internal/workflow -run '^TestR12Live$' -count=1 -v
 На этой единственной паре Native использовал 605 input + output против 33 446 у Direct (на 98,19% меньше). При подсчёте uncached input + output получено 605 против 3 496 (на 82,69% меньше). Различие транспорта и состояние кэша не контролировались. Это наблюдение о расходе на конкретной задаче, без оценки денежной стоимости или подписочной квоты.
 
 Локальный поиск выполнялся явно через `--mode local` с настроенной read-only командой, обошёл девять локальных томов и завершился без inference. Максимальный логический размер доступного файла — 63 999 836 160 байт. Зафиксировано 3 054 сообщения об ошибках обхода и stat.
+
+
+### R23.6 · Регрессия автоматического системного поиска
+
+`go test ./internal/workspace ./internal/workflow ./cmd/orchestrator -run 'Test(LocalDiskMounts|LargestRegularFileMetadata|LargestFile|ConversationLocalLargestFileResult)'` проверяет новую точку входа на изолированном дисковом fixture через штатные NewAuto/Run и реальный локальный find. Счётчик provider turns равен нулю даже с LLM-классификатором. CLI-smoke также завершился через обычный `auto` с конфигурацией по умолчанию и нулём provider turns.

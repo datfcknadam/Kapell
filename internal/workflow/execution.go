@@ -18,7 +18,19 @@ const localChecksKind = "local_checks"
 
 var pathToken = regexp.MustCompile(`[[:alnum:]_./-]+`)
 
+// Match complete, read-only requests about the local computer. Questions
+// about how to write a search program and compound commands use normal routing.
+var largestFileRequests = []*regexp.Regexp{
+	regexp.MustCompile(`^(?:пожалуйста,? )?(?:(?:найди(?:те)?|найти|покажи(?:те)?|показать|определи(?:те)?|определить|какой) (?:мне )?)?(?:самый большой(?: по размеру)?|самый крупный|самый тяжелый|крупнейший) файл (?:на (?:моем |этом )?(?:компьютере|маке|mac|пк|компе)|на (?:всех )?локальных дисках|у меня на компьютере|в системе)(?:,? пожалуйста)?$`),
+	regexp.MustCompile(`^(?:please )?(?:(?:find|show|locate|what is) (?:me )?)?(?:the )?(?:largest|biggest) file (?:on (?:my |this |the )?(?:computer|machine|mac|pc|laptop)|on (?:all )?local disks|on the system)(?:,? please)?$`),
+}
+
 func localIntent(objective string) (string, int) {
+	normalized := strings.TrimRight(strings.Join(strings.Fields(strings.ToLower(objective)), " "), ".!?")
+	normalized = strings.ReplaceAll(normalized, "ё", "е")
+	if slices.ContainsFunc(largestFileRequests, func(pattern *regexp.Regexp) bool { return pattern.MatchString(normalized) }) {
+		return domain.KindLargestFile, 1
+	}
 	switch strings.ToLower(strings.TrimSpace(objective)) {
 	case "run configured checks", "запусти настроенные проверки":
 		return localChecksKind, 1
@@ -32,6 +44,13 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		return domain.Turn{}, 0, nil, fmt.Errorf("automatic execution excludes Astra")
 	}
 	turn := domain.Turn{Objective: objective, Kind: kind, Mode: hint, ReviewModel: models.ChatGPT, WriteModel: models.Codex}
+	if kind == domain.KindLargestFile {
+		if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto && cfg.Execution != domain.ExecutionLocal {
+			return turn, 0, nil, fmt.Errorf("largest file search requires local mode")
+		}
+		turn.Reason = "local filesystem metadata search"
+		return turn, complexity, executionSteps(domain.ExecutionLocal, kind, false, models), nil
+	}
 	if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
 		turn.Mode, turn.Reason = cfg.Execution, "explicit execution mode"
 		if cfg.Execution == domain.ExecutionFast && hint != domain.ExecutionFast {
@@ -132,7 +151,7 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 
 func executionHint(objective, kind string, complexity int) (mode domain.ExecutionMode, review bool) {
 	switch kind {
-	case localChecksKind:
+	case localChecksKind, domain.KindLargestFile:
 		return domain.ExecutionLocal, false
 	case "text", repositorySearchKind, "architecture", "research", "planning", "summarization", "classification", "code_review":
 		return domain.ExecutionFast, false

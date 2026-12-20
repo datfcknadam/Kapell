@@ -229,6 +229,20 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 	m := r.m
 	stage := t.Config.Workflow[step]
 	result, hasResult := t.Results[step]
+	if stage.Role == "tester" && turn.Kind == domain.KindLargestFile {
+		if hasResult && !result.Skipped {
+			label := m.theme.success.Render("✓ Local search")
+			if !result.Passed {
+				label = m.theme.failure.Render("! Local search")
+			}
+			r.line(label + m.theme.muted.Render(" · filesystem"))
+			r.body(safeText(result.Text))
+			r.line("")
+		} else if t.State == "testing" {
+			r.line(m.theme.heading.Render("Local search") + m.theme.muted.Render(" · scanning file metadata"))
+		}
+		return
+	}
 	if stage.Role == "tester" {
 		if hasResult && !result.Skipped {
 			label := m.theme.success.Render("✓ Tester")

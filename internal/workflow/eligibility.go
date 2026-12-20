@@ -105,7 +105,7 @@ func ExplainRoute(ctx context.Context, repo, objective string, cfg domain.Config
 	kind, score := localIntent(objective)
 	hint, _ := executionHint(objective, kind, score)
 	var root, revision string
-	if cfg.Execution == domain.ExecutionLocal || hint != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast {
+	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || hint != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) {
 		var err error
 		root, revision, err = workspace.Locate(ctx, repo)
 		if err != nil {

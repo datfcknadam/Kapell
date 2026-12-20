@@ -5,6 +5,8 @@ import (
 	"slices"
 )
 
+const KindLargestFile = "largest_file"
+
 type ExecutionMode string
 
 const (
