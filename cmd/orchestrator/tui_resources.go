@@ -149,12 +149,12 @@ func (m *conversation) resourceBar(width int) string {
 func (m *conversation) budgetBar() string {
 	left := "N/A"
 	if maxTurns := m.task.Config.Resources.MaxTurns; maxTurns > 0 {
-		turns, _ := workflow.ResourceCounts(&m.task)
+		turns, _ := workflow.CurrentResourceCounts(&m.task)
 		left = m.remaining(100*max(0, maxTurns-turns)/maxTurns, 0)
 	}
 	text := "Calls left " + left
 	if maxSeconds := m.task.Config.Resources.MaxSeconds; maxSeconds > 0 && !m.task.ExecutionStarted.IsZero() {
-		remaining := max(0, time.Duration(maxSeconds)*time.Second-workflow.ExecutionElapsed(&m.task, time.Now()))
+		remaining := max(0, time.Duration(maxSeconds)*time.Second-workflow.CurrentExecutionElapsed(&m.task, time.Now()))
 		text += " · Time left " + remaining.Truncate(time.Second).String()
 	}
 	return text
@@ -264,16 +264,16 @@ func (m *conversation) usage() string {
 	} else {
 		fmt.Fprintln(&b, "N/A · response reserve N/A")
 	}
-	fmt.Fprintln(&b, "\nTask budget")
+	fmt.Fprintln(&b, "\nRequest budget")
 	budget := m.task.Config.Resources
 	if budget.MaxSeconds > 0 {
-		left := max(0, time.Duration(budget.MaxSeconds)*time.Second-workflow.ExecutionElapsed(&m.task, time.Now()))
+		left := max(0, time.Duration(budget.MaxSeconds)*time.Second-workflow.CurrentExecutionElapsed(&m.task, time.Now()))
 		fmt.Fprintf(&b, "Time %s remaining of %ds\n", left.Round(time.Second), budget.MaxSeconds)
 	} else {
 		fmt.Fprintln(&b, "Time N/A")
 	}
 	if budget.MaxTurns > 0 {
-		turns, _ := workflow.ResourceCounts(&m.task)
+		turns, _ := workflow.CurrentResourceCounts(&m.task)
 		fmt.Fprintf(&b, "Calls %d remaining of %d\n", max(0, budget.MaxTurns-turns), budget.MaxTurns)
 	} else {
 		fmt.Fprintln(&b, "Calls N/A")

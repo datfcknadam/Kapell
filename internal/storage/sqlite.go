@@ -111,8 +111,18 @@ func requireRow(result sql.Result, err error) error {
 }
 
 func (s *Store) Claim(id, owner string) error {
+	return s.claim(id, owner, false)
+}
+
+// ClaimFollowUp acquires the conversation for a new explicit user request.
+// A cancellation of the previous execution must not cancel the new one.
+func (s *Store) ClaimFollowUp(id, owner string) error {
+	return s.claim(id, owner, true)
+}
+
+func (s *Store) claim(id, owner string, followUp bool) error {
 	now := time.Now()
-	return requireRow(s.db.Exec("UPDATE tasks SET owner=?,expires=? WHERE id=? AND (owner='' OR expires<=?)", owner, now.Add(Lease).UnixMilli(), id, now.UnixMilli()))
+	return requireRow(s.db.Exec("UPDATE tasks SET owner=?,expires=?,cancelled=CASE WHEN ? THEN 0 ELSE cancelled END WHERE id=? AND (owner='' OR expires<=?)", owner, now.Add(Lease).UnixMilli(), followUp, id, now.UnixMilli()))
 }
 
 func (s *Store) Save(t *domain.Task, owner string) error {

@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.13-rc"
+var version = "R23.14-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -79,7 +79,6 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 			if cfg, err := readAutoConfig(m.policy, m.explicit); err == nil {
 				m.profile = profileLabel(cfg)
 			}
-			m.showRecovery()
 			m.refreshWorkspaces()
 			if len(args) == 0 && !cmd.Flags().Changed("repo") && len(m.workspaces) > 1 {
 				m.openPanel("/workspace")
@@ -479,9 +478,6 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					m.notice = "Cancelled"
 				}
 			}
-			if m.settings == nil {
-				m.showRecovery()
-			}
 			return m.finish(tea.Batch(m.checkConnection(), m.refreshResources(), m.loadChangeSummary()))
 		}
 		cmd = waitRun(m.ctx, m.updates)
@@ -633,7 +629,6 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					m.changeSummary = ""
 					m.conversationFollowing = true
 					m.closePanel()
-					m.showRecovery()
 					cmd = m.loadChangeSummary()
 					m.sessionAttempt, m.sessionStep = len(m.task.Attempts), len(m.task.Config.Workflow)
 					m.notice = ""
@@ -901,12 +896,8 @@ func localGo(ctx context.Context, project, path, name string) (string, error) {
 }
 
 func (m *conversation) start(prompt string, resume bool) tea.Cmd {
-	if resume && m.updates == nil && m.hasInterruptedWrite() {
-		m.openPanel("/recovery")
-		return nil
-	}
-	if resume && m.nativeHandoffPending() {
-		m.openNativeHandoff()
+	if resume && m.updates == nil && (m.hasInterruptedWrite() || m.nativeHandoffPending()) {
+		m.showRecovery()
 		return nil
 	}
 	return m.startWithOptions(prompt, resume, workflow.Options{}, false)
@@ -924,11 +915,6 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 		}
 		return nil
 	}
-	if !resume && m.task.ID != "" && !m.task.Terminal() {
-		m.notice = "Use /resume to continue this task or /new to start another."
-		return nil
-	}
-	newAfterFailure := !resume && m.task.ID != "" && m.task.Terminal() && m.task.State != "completed"
 	if !resume {
 		m.submitted = prompt
 		m.submittedDraft = m.editor.snapshot()
@@ -939,9 +925,6 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 	m.contentDirty = true
 	m.changeSummary = ""
 	m.notice = "Understanding request"
-	if newAfterFailure {
-		m.notice = "Starting a new conversation"
-	}
 	m.closePanel()
 	m.conversationFollowing = true
 	m.history.GotoBottom()
@@ -955,9 +938,6 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 	m.now, m.lastText = m.started, time.Time{}
 	m.updates = ch
 	task, e := m.task, m.engine
-	if newAfterFailure {
-		task = domain.Task{}
-	}
 	project, policy, explicit := m.project, m.policy, m.explicit
 	e.Log = nil
 	e.OnApproval = func(ctx context.Context, request domain.ApprovalRequest) domain.ApprovalDecision {
@@ -1016,7 +996,7 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 			}
 			prompt = ""
 		}
-		if err == nil && !resume && prompt != "" && task.Automatic && task.State == "completed" && task.Worktree == "" {
+		if err == nil && !resume && prompt != "" && task.Automatic && task.Worktree == "" {
 			var cfg domain.Config
 			cfg, err = readAutoConfig(policy, explicit)
 			if err == nil {

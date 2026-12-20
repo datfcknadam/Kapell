@@ -113,7 +113,12 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 		return t, err
 	}
 	owner := uuid()
-	if err = e.Store.Claim(id, owner); err != nil {
+	if opt.FollowUp != "" {
+		err = e.Store.ClaimFollowUp(id, owner)
+	} else {
+		err = e.Store.Claim(id, owner)
+	}
+	if err != nil {
 		return t, err
 	}
 	defer e.Store.Release(id, owner)
@@ -148,6 +153,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 		e.log(&t, "updated task resources")
 	}
 	startTimeBudget(&t, time.Now())
+	executionSaved := false
 	// All normal exits pause in finish. Preserve the clock on error exits as
 	// well, without publishing any uncommitted workflow changes.
 	defer func() {
@@ -158,6 +164,11 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 		persisted, err := e.Store.Get(id)
 		if err == nil {
 			persisted.ExecutionStarted, persisted.BudgetStarted, persisted.BudgetPaused = t.ExecutionStarted, t.BudgetStarted, t.BudgetPaused
+			if runErr != nil && executionSaved && !persisted.Terminal() {
+				persisted.State, persisted.Message = "failed", workspace.Clean(runErr.Error())
+				persisted.FinishedAt = time.Now()
+				persisted.Events = append(persisted.Events, domain.Event{At: persisted.FinishedAt, Message: persisted.Message})
+			}
 			err = e.Store.Save(&persisted, owner)
 			if err == nil {
 				result = persisted
@@ -180,7 +191,12 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 	if err := save(); err != nil {
 		return t, err
 	}
-	execCtx, stopExecution := executionContext(ctx, t.Config.Resources, t.BudgetStarted)
+	executionSaved = true
+	budgetStart := t.BudgetStarted
+	if turn := currentTurn(&t); turn != nil && turn.FreshBudget {
+		budgetStart = budgetStart.Add(turn.PriorExecution)
+	}
+	execCtx, stopExecution := executionContext(ctx, t.Config.Resources, budgetStart)
 	defer stopExecution()
 	runCtx, cancel := context.WithCancel(execCtx)
 	defer cancel()
@@ -264,6 +280,12 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 	}
 	interrupted := false
 	for _, a := range t.Attempts {
+		if a.Step < turnStart(&t) {
+			continue
+		}
+		if _, recorded := t.Results[a.Step]; t.Automatic && recorded {
+			continue
+		}
 		interrupted = interrupted || a.Status == "interrupted_write" || (a.Status == "running" && t.Config.Workflow[a.Step].Writes())
 	}
 	if (opt.AcceptInterrupted || opt.RetryInterrupted) && !interrupted {
@@ -376,13 +398,16 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 	}
 	for i := range t.Attempts {
 		a := &t.Attempts[i]
-		if a.Status != "running" && a.Status != "interrupted_write" {
+		if a.Step < turnStart(&t) || a.Status != "running" && a.Status != "interrupted_write" {
 			continue
 		}
 		if a.Failure == "" {
 			a.FailureKind, a.Failure = "runtime_interrupted", "Execution stopped before a terminal result was recorded"
 		}
 		if t.Config.Workflow[a.Step].Writes() {
+			if _, recorded := t.Results[a.Step]; t.Automatic && recorded {
+				continue
+			}
 			a.Status = "interrupted_write"
 			snap, err := workspace.Changes(runCtx, t.Worktree, t.Revision, false)
 			if err != nil {
@@ -493,7 +518,8 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 		}
 		start = end
 	}
-	if failedRole(&t, len(t.Config.Workflow), "tester") || failedRole(&t, len(t.Config.Workflow), "reviewer") {
+	unverified := completedUnverified(&t)
+	if latestWriteFailed(&t, len(t.Config.Workflow)) || failedRole(&t, len(t.Config.Workflow), "tester") && !unverified || failedRole(&t, len(t.Config.Workflow), "reviewer") {
 		return finish("failed", "validation or review did not pass")
 	}
 	if slices.ContainsFunc(t.Config.Workflow[turnStart(&t):], domain.Step.Writes) {
@@ -513,6 +539,9 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 			}
 		}
 		t.Handoff.ChangedFiles = snap.Files
+	}
+	if unverified {
+		return finish("completed", completedUnverifiedMessage)
 	}
 	return finish("completed", "workflow completed")
 }
@@ -564,14 +593,17 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 				for j := i - 1; j >= turnStart(t); j-- {
 					if t.Config.Workflow[j].Role == "fixer" {
 						r, ok := t.Results[j]
-						skip = !ok || r.Skipped || !r.Passed
+						skip = !ok || r.Skipped || !r.Passed && !(step.Role == "tester" && r.Fingerprint != "")
 						break
 					}
 				}
 			}
-			if turn := currentTurn(t); turn != nil && turn.Mode != "" && step.Role == "fixer" && failedRole(t, i, "tester") &&
-				!objectiveCheckFailed(t, i) {
-				skip = true
+			if turn := currentTurn(t); turn != nil && turn.Mode != "" && step.Role == "fixer" {
+				if latestWriteFailed(t, i) {
+					skip = false
+				} else if failedRole(t, i, "tester") && !objectiveCheckFailed(t, i) {
+					skip = true
+				}
 			}
 			if t.Automatic && step.Role == "reviewer" && step.Condition == "on_repair" && failedRole(t, i, "tester") {
 				skip = true
@@ -616,10 +648,6 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 					}
 				}
 				e.log(t, fmt.Sprintf("local checks passed=%t", result.Passed))
-				if automaticProjectChecks(t) && result.ProjectChecks == "unavailable" && result.CheckFailure == "unavailable" && result.Fingerprint != "" {
-					t.Message = unavailableProjectChecksMessage
-					return "waiting_for_user", save()
-				}
 				if err := save(); err != nil {
 					return "", err
 				}
@@ -628,6 +656,30 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 			job, state, err := e.plan(ctx, t, i, registry, unavailable)
 			if err != nil {
 				return "", err
+			}
+			if t.Automatic && step.Role == "planner" && (state == "failed" || state == "waiting_for_user") && t.Message != "paid inference would exceed the task budget" {
+				t.Results[i] = domain.Result{Text: "Planning unavailable: " + t.Message}
+				e.log(t, "planning unavailable; continuing from the original objective")
+				if err := save(); err != nil {
+					return "", err
+				}
+				continue
+			}
+			if state != "" && step.ProviderCheck() {
+				reason := t.Message
+				if reason == "" {
+					reason = state
+				}
+				result := checks(ctx, t, step)
+				result.Passed, result.ProjectChecks, result.CheckFailure = false, "unavailable", "unavailable"
+				result.WorkspaceVerified = result.WorkspaceVerified && result.Fingerprint == step.VerificationFingerprint
+				result.Text += "\nVerification could not start: " + reason
+				t.Results[i] = result
+				e.log(t, result.Text)
+				if err := save(); err != nil {
+					return "", err
+				}
+				continue
 			}
 			switch state {
 			case "waiting_for_quota", "waiting_for_user", "waiting_for_budget":
@@ -879,6 +931,15 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 	}
 }
 
+func latestWriteFailed(t *domain.Task, before int) bool {
+	for i := before - 1; i >= turnStart(t); i-- {
+		if result, ok := t.Results[i]; t.Config.Workflow[i].Writes() && ok && !result.Skipped {
+			return !result.Passed
+		}
+	}
+	return false
+}
+
 func failedRole(t *domain.Task, before int, role string) bool {
 	for i := before - 1; i >= turnStart(t); i-- {
 		step := t.Config.Workflow[i]
@@ -970,7 +1031,7 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 		report, err := workspace.Check(ctx, t.Worktree, args)
 		r.Text = workspace.Limit(r.Text+report+"\n", 16384)
 		r.Passed = r.Passed && err == nil
-		if err != nil && r.CheckFailure != "unavailable" {
+		if err != nil && r.CheckFailure != "failed" {
 			r.CheckFailure = localFailure(err)
 		}
 	}
@@ -981,12 +1042,14 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 		r.CheckFailure = "unavailable"
 	}
 	r.Fingerprint = after.Fingerprint
+	r.WorkspaceVerified = diffErr == nil && err == nil && before.Fingerprint == after.Fingerprint && ctx.Err() == nil
 	if automaticProjectChecks(t) {
 		project := projectCheckResult(t, after.Fingerprint)
 		r.Passed = r.Passed && project.Passed
+		r.WorkspaceVerified = r.WorkspaceVerified && project.WorkspaceVerified
 		r.ProjectChecks = project.ProjectChecks
 		r.Text = workspace.Limit(r.Text+project.Text, 16384)
-		if r.CheckFailure == "" {
+		if r.CheckFailure == "" || project.CheckFailure == "failed" {
 			r.CheckFailure = project.CheckFailure
 		}
 	} else if !t.SelfHosting && len(t.Config.Checks) == 0 {
@@ -1488,9 +1551,14 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 		}
 		e.log(t, a.Provider+" "+a.Status+" "+a.Failure)
 		if step.ProviderCheck() {
-			t.Results[a.Step] = domain.Result{CheckFailure: "unavailable", ProjectChecks: "unavailable", Fingerprint: step.VerificationFingerprint, Text: a.Failure}
+			result := checks(ctx, t, step)
+			a.Validation, a.Feedback = &result.Passed, result.Text
+			t.Results[a.Step] = result
+			if result.WorkspaceVerified {
+				return "", nil
+			}
 			t.Message = unavailableProjectChecksMessage
-			return "waiting_for_user", nil
+			return "failed", nil
 		}
 		if step.Writes() {
 			snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
@@ -1499,7 +1567,14 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 			}
 			if snap.Fingerprint != a.Before {
 				a.Status = "interrupted_write"
-				t.Message = "provider stopped after changing the worktree (" + a.Failure + "). Inspect it and choose --accept-interrupted or --retry-interrupted"
+				t.Message = "provider stopped after changing the worktree (" + a.Failure + ")"
+				if t.Automatic {
+					a.After = snap.Fingerprint
+					t.Results[a.Step] = domain.Result{Text: t.Message, Fingerprint: snap.Fingerprint}
+					e.log(t, t.Message+"; validating retained changes before repair")
+					return "", nil
+				}
+				t.Message += ". Inspect it and choose --accept-interrupted or --retry-interrupted"
 				return "waiting_for_user", nil
 			}
 		}
@@ -1513,17 +1588,13 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 		a.After, a.VerificationReport, a.Status = snap.Fingerprint, workspace.Clean(u.Response.Text), "succeeded"
 		if a.After != a.Before {
 			t.Results[a.Step] = domain.Result{CheckFailure: "unavailable", ProjectChecks: "unavailable", Fingerprint: a.Before, Text: "Verification changed the workspace; inspect the retained changes."}
-			t.Message = "Verification changed the workspace; inspect /diff before retrying."
-			return "waiting_for_user", nil
+			t.Message = "Verification changed the workspace; retained changes require review."
+			return "failed", nil
 		}
 		result := checks(ctx, t, step)
 		a.Validation, a.Feedback = &result.Passed, result.Text
 		t.Results[a.Step] = result
 		e.log(t, fmt.Sprintf("project verification passed=%t", result.Passed))
-		if result.ProjectChecks == "unavailable" && result.CheckFailure == "unavailable" {
-			t.Message = unavailableProjectChecksMessage
-			return "waiting_for_user", nil
-		}
 		return "", nil
 	}
 	if step.Writes() {

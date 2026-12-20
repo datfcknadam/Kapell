@@ -249,13 +249,13 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 		return response, err
 	}
 	state, message, err := native.Run(ctx, t, native.Loop{Step: step, Turns: nativeTurns, Repairs: func() int {
-		_, repairs := ResourceCounts(t)
+		_, repairs := CurrentResourceCounts(t)
 		return repairs
 	}, Infer: infer, Save: save, StateDir: e.Dir, Validate: func(ctx context.Context) domain.Result {
 		result, _ := (localRuntime{}).Execute(ctx, domain.ExecutionRequest{Task: t, Step: t.Config.Workflow[step+1]}, nil)
 		return result.Verification
 	}})
-	used, _ := ResourceCounts(t)
+	used, _ := CurrentResourceCounts(t)
 	remaining := t.Native.ExecutionConfig(*t.Config.Native).Execution.Turns - nativeTurns()
 	if t.Config.Resources.MaxTurns > 0 {
 		remaining = min(remaining, t.Config.Resources.MaxTurns-used)
@@ -289,7 +289,7 @@ func (e Engine) authorizeNative(ctx context.Context, t *domain.Task) error {
 		return errors.New(sharedQuotaMessage)
 	}
 	b := t.Config.Resources
-	used, _ := ResourceCounts(t)
+	used, _ := CurrentResourceCounts(t)
 	if b.MaxTurns > 0 && b.MaxTurns <= used {
 		return errors.New("no shared provider turn budget remains")
 	}

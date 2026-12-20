@@ -23,7 +23,7 @@ type changeSummaryResult struct {
 
 func (m *conversation) loadChangeSummary() tea.Cmd {
 	task, ctx := m.task, m.ctx
-	if !task.Terminal() || task.Worktree == "" {
+	if task.Worktree == "" || !task.Terminal() && !strings.HasPrefix(task.State, "waiting_for_") {
 		return nil
 	}
 	return func() tea.Msg {
@@ -115,10 +115,16 @@ func (m *conversation) completionSummary() string {
 	t := m.task
 	style, label := m.theme.success, "✓ Execution completed"
 	switch t.State {
+	case "completed":
+		if t.VerificationUnavailable() {
+			style, label = m.theme.warning, "! Execution completed with unavailable checks"
+		}
 	case "failed":
 		style, label = m.theme.failure, "! Execution failed"
 	case "cancelled":
 		style, label = m.theme.warning, "! Execution cancelled"
+	case "waiting_for_user", "waiting_for_budget", "waiting_for_quota":
+		style, label = m.theme.warning, "! Request incomplete"
 	}
 	var b strings.Builder
 	fmt.Fprintln(&b, style.Bold(true).Render(label))
@@ -204,6 +210,13 @@ func (m *conversation) completionSummary() string {
 		fmt.Fprintln(&b, "  Duration "+workflow.ExecutionElapsed(&t, time.Now()).Truncate(time.Second).String())
 	}
 	fmt.Fprintln(&b, "  "+m.tokenBar())
+	if t.State != "completed" || t.VerificationUnavailable() {
+		message := "Send a message to continue"
+		if !t.Terminal() || workflow.CanResumeProjectChecks(&t) {
+			message += " · /resume to retry saved work"
+		}
+		fmt.Fprintln(&b, m.theme.muted.Render(message))
+	}
 	fmt.Fprintln(&b, m.theme.muted.Render("/diff · /checks · /usage · /new"))
 	return b.String()
 }

@@ -39,7 +39,7 @@ func (m *conversation) nativeHandoffContent() string {
 			fmt.Fprintln(&out, "Modified: "+safeText(strings.Join(n.Modified, ", ")))
 		}
 	}
-	used, _ := workflow.ResourceCounts(&m.task)
+	used, _ := workflow.CurrentResourceCounts(&m.task)
 	fmt.Fprintf(&out, "Provider turns used: %d / %d\n", used, m.task.Config.Resources.MaxTurns)
 	fmt.Fprintln(&out, "Handoff uses the same worktree, task ID, remaining budget and previous diagnostics.")
 	fmt.Fprintln(&out)

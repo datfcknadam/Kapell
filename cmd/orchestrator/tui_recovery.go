@@ -23,8 +23,15 @@ func (m *conversation) hasInterruptedWrite() bool {
 	if m.task.Terminal() {
 		return false
 	}
+	start := 0
+	if n := len(m.task.Turns); n > 0 {
+		start = m.task.Turns[n-1].Start
+	}
 	for _, a := range m.task.Attempts {
-		if a.Status == "interrupted_write" {
+		if _, recorded := m.task.Results[a.Step]; m.task.Automatic && recorded {
+			continue
+		}
+		if a.Step >= start && a.Status == "interrupted_write" {
 			return true
 		}
 	}

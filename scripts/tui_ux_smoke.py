@@ -354,54 +354,45 @@ def run(binary, output):
             term.expect("Enter send")
             term.paste(request)
             term.send("\r")
-            term.expect("Execution interrupted",timeout=30)
-            term.snapshot(output,"07-interrupted","Execution interrupted")
-            term.send("\r")
-            term.expect("New file")
-            term.command("/resume")
-            term.expect("Execution interrupted")
-            term.send("\x1b[B\r")
-            term.expect("Local verification passed",timeout=20)
-            term.snapshot(output,"08-partial-verification","Local verification passed")
-            assert saved_task(state)["attempts"][0]["status"]=="interrupted_write"
+            term.expect("Request incomplete",timeout=30)
+            term.expect("Enter send")
+            task=saved_task(state)
+            assert task["state"] in ("waiting_for_user","waiting_for_quota"),task["state"]
+            task_id, worktree = task["id"], task["worktree"]
+            term.snapshot(output,"07-incomplete","Request incomplete")
             term.command("/limits")
             term.expect("Settings · current conversation")
             term.snapshot(output,"08a-task-limits","Time limit (seconds)")
             term.send("\r\x153600\r\x13")
             term.expect("Settings saved")
             assert saved_task(state)["config"]["resources"]["max_seconds"]==3600
-            assert saved_task(state)["attempts"][0]["status"]=="interrupted_write"
-            term.command("/resume")
-            term.expect("Accept partial result")
-            term.send("\x1b[B\r")
-            term.expect("Enter confirm")
-            term.snapshot(output,"09-confirm-accept","Enter confirm")
+            term.paste("Update marker.txt and complete verification")
             term.send("\r")
-            term.expect("Execution completed",timeout=30)
-            assert saved_task(state)["attempts"][0]["status"]=="accepted"
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                term.pump(.1)
+                task=saved_task(state)
+                if len(task["turns"])==2 and task["state"] in ("waiting_for_user","waiting_for_quota","failed","completed"):
+                    break
+            assert task["id"]==task_id and task["worktree"]==worktree and len(task["turns"])==2
+            term.expect("Enter send")
         finally:
             term.close()
-        for mode,action,downs,expected in (("codex-retry","Retry interrupted stage",3,"Execution completed"),
-                                             ("codex-interrupt","Cancel task",4,"Execution cancelled")):
-            repo,state,config=repo_fixture(base/action.replace(" ","-"),mode)
-            term=Terminal(binary,repo,state,config)
-            try:
-                term.expect("Enter send")
-                term.paste(request)
-                term.send("\r")
-                term.expect("Execution interrupted",timeout=30)
-                term.send("\x1b[B"*downs+"\r")
-                term.expect("Enter confirm")
-                assert saved_task(state)["attempts"][0]["status"]=="interrupted_write"
-                term.send("\r")
-                term.expect(expected,timeout=30)
-                task=saved_task(state)
-                assert task["state"]==("completed" if mode=="codex-retry" else "cancelled"),task["state"]
-                assert Path(task["worktree"],"marker.txt").read_text()=="KAPELL_SMOKE_OK\n"
-                if mode=="codex-retry":
-                    assert task["attempts"][0]["status"]=="retry_authorized"
-            finally:
-                term.close()
+        repo,state,config=repo_fixture(base/"automatic-repair","codex-retry")
+        term=Terminal(binary,repo,state,config)
+        try:
+            term.expect("Enter send")
+            term.paste(request)
+            term.send("\r")
+            term.expect("Execution completed",timeout=45)
+            task=saved_task(state)
+            assert task["state"]=="completed",task["state"]
+            assert Path(task["worktree"],"marker.txt").read_text()=="KAPELL_SMOKE_OK\n"
+            assert task["attempts"][0]["status"]=="interrupted_write"
+            assert task["config"]["Workflow"][task["attempts"][1]["step"]]["role"]=="fixer"
+            term.snapshot(output,"09-auto-repair","Execution completed")
+        finally:
+            term.close()
         repo,state,config=repo_fixture(base/"error","codex-success")
         term=Terminal(binary,repo,state,config.with_name("missing.yaml"),cols=100,rows=30,light=True)
         try:
@@ -425,7 +416,7 @@ providers:
 workflow:
   - {role: tester, provider: local}
 checks:
-  - [sh, -c, 'exit 1']
+  - [sh, -c, 'test -f ready.flag']
 """
         config.write_text(local_config)
         long_draft="## Proposed roadmap\n"+"строка длинного текста\n"*300+"draft-end-marker"
@@ -435,17 +426,19 @@ checks:
             term.paste("Run configured checks")
             term.send("\r")
             term.expect("Execution failed")
-            failed_id=saved_task(state)["id"]
+            failed_task=saved_task(state)
+            failed_id=failed_task["id"]
+            failed_worktree=failed_task["worktree"]
             term.paste(long_draft)
             term.expect(f"[{len(long_draft)} chars]")
         finally:
             term.close()
         draft_path=next((state/"drafts").glob("*.txt"))
         assert draft_path.read_text()==long_draft
-        config.write_text(local_config.replace("[sh, -c, 'exit 1']","[git, diff, --check]"))
+        Path(failed_worktree,"ready.flag").touch()
         term=Terminal(binary,repo,state,config)
         try:
-            term.expect("Enter new conversation")
+            term.expect("Enter send")
             term.expect("draft-end-marker")
             term.send("\x01")
             term.expect("Draft selected")
@@ -466,11 +459,9 @@ checks:
             term.send("\r")
             term.expect("Execution completed",timeout=30)
             new_task=saved_task(state)
-            assert new_task["id"]!=failed_id and len(new_task["turns"])==1
-            with sqlite3.connect(state/"state.db") as db:
-                previous=json.loads(db.execute("SELECT payload FROM tasks WHERE id=?",(failed_id,)).fetchone()[0])
-            assert previous["state"]=="failed"
-            term.snapshot(output,"10b-new-after-failure","Execution completed")
+            assert new_task["id"]==failed_id and new_task["worktree"]==failed_worktree and len(new_task["turns"])==2
+            assert new_task["turns"][0]["state"]=="failed"
+            term.snapshot(output,"10b-continued-after-failure","Execution completed")
         finally:
             term.close()
         assert draft_path.read_text()==""
@@ -501,7 +492,7 @@ checks:
             finally:
                 os.environ["PATH"]=previous_path
             try:
-                term.expect("Source Git worktree")
+                term.expect("Source project")
                 term.send("\x1b[B")
                 term.expect("❯ next@")
                 term.send("\r")

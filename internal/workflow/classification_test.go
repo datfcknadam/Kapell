@@ -79,12 +79,8 @@ func TestClassifiedNativeAndLocalShareCheckpoint(t *testing.T) {
 		t.Fatalf("local continuation: state=%s turns=%+v calls=%d used=%d err=%v", task.State, task.Turns, len(calls), used, err)
 	}
 	task, err = e.Run(t.Context(), id, Options{FollowUp: "Reply with exactly OK"})
-	if err != nil || task.State != "waiting_for_budget" || len(calls) != 2 {
-		t.Fatalf("fast route bypassed shared budget: state=%s calls=%d err=%v", task.State, len(calls), err)
-	}
-	task, err = e.Run(t.Context(), id, Options{Resources: &domain.ResourceBudget{MaxTurns: 3}})
 	if err != nil || task.State != "completed" || len(calls) != 3 {
-		t.Fatalf("fast resume: state=%s calls=%d err=%v", task.State, len(calls), err)
+		t.Fatalf("new request did not receive a fresh budget: state=%s calls=%d err=%v", task.State, len(calls), err)
 	}
 	task, err = e.Run(t.Context(), id, Options{FollowUp: "Fix Clamp in value.go.", Models: ModelOverride{Mode: domain.ExecutionNative},
 		Resources: &domain.ResourceBudget{MaxTurns: 5}})

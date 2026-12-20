@@ -135,7 +135,7 @@ func resourceGate(t *domain.Task, step domain.Step) string {
 	if b.MaxTurns == 0 && (b.MaxRepairs == nil || step.Role != "fixer") {
 		return ""
 	}
-	turns, repairs := ResourceCounts(t)
+	turns, repairs := CurrentResourceCounts(t)
 	if b.MaxTurns > 0 && turns >= b.MaxTurns {
 		return fmt.Sprintf("provider turn budget exhausted (%d); increase resources.max_turns to continue", b.MaxTurns)
 	}
@@ -152,8 +152,29 @@ func reportedOutsidePolicy(response domain.Response, resources domain.ResourceBu
 			(domain.AutomaticEffortLevel(effort) < 0 || domain.AutomaticEffortLevel(effort) > resources.Routing(policy).EffortLimit()))
 }
 
+// CurrentExecutionElapsed and CurrentResourceCounts enforce the budget for
+// the current request while the conversation totals remain available for usage.
+func CurrentExecutionElapsed(t *domain.Task, now time.Time) time.Duration {
+	elapsed := ExecutionElapsed(t, now)
+	if turn := currentTurn(t); turn != nil && turn.FreshBudget {
+		elapsed -= turn.PriorExecution
+	}
+	return max(0, elapsed)
+}
+
+func CurrentResourceCounts(t *domain.Task) (turns, repairs int) {
+	if turn := currentTurn(t); turn != nil && turn.FreshBudget {
+		return resourceCounts(t, len(t.Turns)-1, turn.Start)
+	}
+	return ResourceCounts(t)
+}
+
 func ResourceCounts(t *domain.Task) (turns, repairs int) {
-	for _, turn := range t.Turns {
+	return resourceCounts(t, 0, 0)
+}
+
+func resourceCounts(t *domain.Task, firstTurn, firstStep int) (turns, repairs int) {
+	for _, turn := range t.Turns[firstTurn:] {
 		if turn.Classification != nil && turn.Classification.Requested {
 			turns++
 		}
@@ -165,7 +186,7 @@ func ResourceCounts(t *domain.Task) (turns, repairs int) {
 		repairs += t.Native.Repairs
 	}
 	for _, a := range t.Attempts {
-		if a.Status == "not_started" || t.Config.Providers[a.Provider].Kind == "chatgpt" {
+		if a.Step < firstStep || a.Status == "not_started" || t.Config.Providers[a.Provider].Kind == "chatgpt" {
 			continue
 		}
 		turns++
@@ -193,7 +214,7 @@ func (e Engine) SetResourceBudget(id string, expected, budget domain.ResourceBud
 	if !reflect.DeepEqual(t.Config.Resources, expected) {
 		return t, errors.New("task limits changed; reopen settings")
 	}
-	if t.Terminal() && t.State != "completed" {
+	if !t.Automatic && t.Terminal() && t.State != "completed" {
 		return t, errors.New("task has already finished")
 	}
 	t.Config.Resources = budget

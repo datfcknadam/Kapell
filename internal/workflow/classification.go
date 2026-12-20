@@ -91,10 +91,6 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 		return
 	}
 	input := classificationContext(ctx, project, objective, previous, *settings.WithContext)
-	used := 0
-	if previous != nil {
-		used, _ = ResourceCounts(previous)
-	}
 	baseline, _ := (classify.HeuristicClassifier{}).Classify(ctx, input)
 	record = &domain.Classification{Source: "heuristic", Profile: baseline}
 	applyProfile := func(profile domain.TaskProfile) {
@@ -138,7 +134,7 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 	case settings.Mode == "hybrid" && (router.StandaloneText(objective) || baseline.RequiresContext && !baseline.RequiresEdit):
 		record.Reason = "deterministic_route"
 		return
-	case cfg.Resources.MaxTurns > 0 && used+requiredTurns >= cfg.Resources.MaxTurns:
+	case cfg.Resources.MaxTurns > 0 && requiredTurns >= cfg.Resources.MaxTurns:
 		record.Reason = "reserved_execution_turn"
 		return
 	case !cfg.Resources.AllowsTransport("responses"):

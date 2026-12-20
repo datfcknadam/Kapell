@@ -182,6 +182,9 @@ func (m *conversation) chrome(width int) []string {
 		switch m.task.State {
 		case "completed":
 			style = t.success
+			if m.task.VerificationUnavailable() {
+				style = t.warning
+			}
 		case "failed", "cancelled":
 			style = t.failure
 		case "waiting_for_user", "waiting_for_budget", "waiting_for_quota":
@@ -198,9 +201,6 @@ func (m *conversation) chrome(width int) []string {
 		detail = m.notice + " · " + detail
 	}
 	footer := "Enter send · Ctrl+A select all · Ctrl+U clear · Alt+Enter newline · / commands"
-	if m.task.ID != "" && m.task.Terminal() && m.task.State != "completed" {
-		footer = "Enter new conversation · Ctrl+A select all · Ctrl+U clear · / commands"
-	}
 	if m.historySearch {
 		footer = "Prompt history · Ctrl+R older · Enter send · Esc close"
 	}
@@ -209,9 +209,6 @@ func (m *conversation) chrome(width int) []string {
 	}
 	if len(m.operationGroups) > 0 && m.panel == "" && !m.paletteOpen && !m.historySearch {
 		footer = "Enter send · Ctrl+G operations · Ctrl+A select all · / commands"
-		if m.task.ID != "" && m.task.Terminal() && m.task.State != "completed" {
-			footer = "Enter new conversation · Ctrl+G operations · Ctrl+A select all"
-		}
 		if m.updates != nil {
 			footer = "Enter waits for current task · Ctrl+G operations · Ctrl+C interrupt"
 		}
@@ -330,7 +327,7 @@ func (m *conversation) content() string {
 	}
 	switch m.panel {
 	case "/help":
-		fmt.Fprintln(&b, "Enter send (new conversation after failure or cancellation) · Ctrl+J / Alt+Enter newline\nLarge pastes appear as [N chars] · Backspace/Delete removes an entire paste\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nCtrl+G operation groups · ↑/↓ select · Enter expand/collapse · Esc input\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
+		fmt.Fprintln(&b, "Enter send (continues the current conversation) · Ctrl+J / Alt+Enter newline\nLarge pastes appear as [N chars] · Backspace/Delete removes an entire paste\nCtrl+A select entire draft · Backspace/Delete clear selection · Ctrl+U clear draft\nCtrl+C copy selected draft, otherwise stop or exit · Ctrl+R search prompts\nCtrl+G operation groups · ↑/↓ select · Enter expand/collapse · Esc input\nDrag to select and copy text · Wheel / PageUp/PageDown scroll\nCtrl+Up/Down line · Ctrl+Home/End first/latest\nCtrl+L redraw · Esc close\n/ or Ctrl+P commands · ↑/↓ select · Tab complete · Enter confirm")
 		for _, c := range palette {
 			fmt.Fprintf(&b, "%s  %s\n", c.name, c.explanation)
 		}
@@ -410,9 +407,9 @@ func (m *conversation) currentAttempt() *domain.Attempt {
 func (m *conversation) liveActivity() (string, string) {
 	if m.updates == nil {
 		if m.hasInterruptedWrite() {
-			detail := "Review retained changes · /resume opens recovery"
+			detail := "Enter to continue · /resume for recovery"
 			if m.notice != "" {
-				detail = m.notice + " · /resume opens recovery"
+				detail = m.notice + " · Enter to continue"
 			}
 			return "! Execution interrupted", detail
 		}
@@ -533,17 +530,17 @@ func taskActivity(t domain.Task) string {
 	case "pending":
 		return "Understanding request"
 	case "waiting_for_user":
-		return "Waiting for approval or input"
+		return "Ready · previous turn incomplete"
 	case "waiting_for_budget":
-		return "Waiting for budget"
+		return "Ready · request budget reached"
 	case "waiting_for_quota":
-		return "Waiting for provider capacity"
+		return "Ready · provider limit reached"
 	case "completed":
 		return "Completed"
 	case "cancelled":
-		return "Cancelled"
+		return "Ready · Cancelled"
 	case "failed":
-		return "Failed"
+		return "Ready · previous request failed"
 	case "classifying":
 		return "Understanding request"
 	case "planning":
@@ -576,15 +573,15 @@ func taskActivity(t domain.Task) string {
 func friendly(message string) string {
 	switch s := strings.ToLower(message); {
 	case strings.Contains(s, "auth login") || strings.Contains(s, "not authenticated"):
-		return "ChatGPT is not connected. For saved work, sign in with kapell auth login chatgpt, then choose /resume."
+		return "ChatGPT is not connected. For saved work, sign in with kapell auth login chatgpt, then send a message or use /resume."
 	case strings.Contains(s, "quota") || strings.Contains(s, "rate limit"):
-		return "The provider limit was reached. Retry saved work with /resume when capacity returns."
+		return "The provider limit was reached. " + safeText(message)
 	case strings.Contains(s, "deadline") || strings.Contains(s, "timeout"):
-		return "The operation timed out. Use /resume for saved work."
+		return "The operation timed out. " + safeText(message)
 	case strings.Contains(s, "network") || strings.Contains(s, "dial tcp"):
-		return "The provider could not be reached. Check the connection, then retry."
+		return "Connection failed. " + safeText(message)
 	case strings.Contains(s, "not a git repository"):
-		return "Open Kapell in a Git repository to request code changes."
+		return "The repository operation failed. Check the project directory and try again."
 	default:
 		return safeText(message)
 	}

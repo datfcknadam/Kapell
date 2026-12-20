@@ -28,8 +28,8 @@ func TestAutomaticProjectChecksWithoutLanguageConfig(t *testing.T) {
 	}{
 		{name: "shell", command: "sh verify.sh", report: "passed", want: "completed"},
 		{name: "gradle", command: "sh gradlew testDebugUnitTest", report: "passed", want: "completed"},
-		{name: "unobserved", command: "sh verify.sh", report: "passed", omit: true, want: "waiting_for_user"},
-		{name: "stale", command: "sh verify.sh", report: "passed", stale: true, want: "waiting_for_user"},
+		{name: "unobserved", command: "sh verify.sh", report: "passed", omit: true, want: "completed"},
+		{name: "stale", command: "sh verify.sh", report: "passed", stale: true, want: "completed"},
 		{name: "repair", command: "sh verify.sh", report: "failed", repair: true, want: "completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,7 +93,7 @@ func TestAutomaticProjectChecksWithoutLanguageConfig(t *testing.T) {
 			if calls != wantCalls {
 				t.Fatalf("calls=%d, want %d", calls, wantCalls)
 			}
-			if tc.want == "completed" {
+			if tc.want == "completed" && !tc.omit && !tc.stale {
 				step := 1
 				if tc.repair {
 					step = 3
@@ -211,7 +211,7 @@ func TestUnavailableProjectChecksRetryOnlyVerification(t *testing.T) {
 				t.Fatal(err)
 			}
 			task, err = e.Run(t.Context(), task.ID, Options{})
-			if err != nil || task.State != "waiting_for_user" || writes != 1 || !CanResumeProjectChecks(&task) {
+			if err != nil || task.State != "completed" || writes != 1 || !CanResumeProjectChecks(&task) {
 				t.Fatalf("initial: %s %s writes=%d %v", task.State, task.Message, writes, err)
 			}
 			if tc.legacy {
@@ -230,7 +230,7 @@ func TestUnavailableProjectChecksRetryOnlyVerification(t *testing.T) {
 			task, err = e.Run(t.Context(), task.ID, Options{})
 			want := "completed"
 			if tc.changesTree {
-				want = "waiting_for_user"
+				want = "failed"
 			}
 			if err != nil || task.State != want || writes != 1 || verifies != 1 || approvals != 1 {
 				t.Fatalf("resume: %s %s results=%+v writes=%d verifies=%d approvals=%d err=%v", task.State, task.Message, task.Results, writes, verifies, approvals, err)

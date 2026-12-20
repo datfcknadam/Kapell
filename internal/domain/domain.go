@@ -167,6 +167,10 @@ type Exchange struct {
 }
 
 type Turn struct {
+	State           string             `json:"state,omitempty"`
+	Message         string             `json:"message,omitempty"`
+	FreshBudget     bool               `json:"fresh_budget,omitempty"`
+	PriorExecution  time.Duration      `json:"prior_execution_ns,omitempty"`
 	Native          *NativeState       `json:"native,omitempty"`
 	Classification  *Classification    `json:"classification,omitempty"`
 	ReviewModel     string             `json:"review_model,omitempty"`
@@ -260,14 +264,15 @@ type Attempt struct {
 }
 
 type Result struct {
-	Normalization *Normalization `json:"normalization,omitempty"`
-	CheckFailure  string         `json:"check_failure,omitempty"`
-	ProjectChecks string         `json:"project_checks,omitempty"`
-	DurationMS    int64          `json:"duration_ms,omitempty"`
-	Skipped       bool           `json:"skipped,omitempty"`
-	Fingerprint   string         `json:"fingerprint,omitempty"`
-	Text          string         `json:"text,omitempty"`
-	Passed        bool           `json:"passed"`
+	Normalization     *Normalization `json:"normalization,omitempty"`
+	CheckFailure      string         `json:"check_failure,omitempty"`
+	ProjectChecks     string         `json:"project_checks,omitempty"`
+	WorkspaceVerified bool           `json:"workspace_verified,omitempty"`
+	DurationMS        int64          `json:"duration_ms,omitempty"`
+	Skipped           bool           `json:"skipped,omitempty"`
+	Fingerprint       string         `json:"fingerprint,omitempty"`
+	Text              string         `json:"text,omitempty"`
+	Passed            bool           `json:"passed"`
 }
 
 type Event struct {
@@ -328,6 +333,28 @@ type Task struct {
 
 func (t Task) Terminal() bool {
 	return t.State == "completed" || t.State == "failed" || t.State == "cancelled"
+}
+
+// VerificationUnavailable reports a completed implementation whose final
+// project checks could not execute. Such a turn is not a verified success.
+func (t Task) VerificationUnavailable() bool {
+	start := 0
+	if len(t.Turns) > 0 {
+		start = t.Turns[len(t.Turns)-1].Start
+	}
+	for i := len(t.Config.Workflow) - 1; i >= start; i-- {
+		result, ok := t.Results[i]
+		if !ok || result.Skipped {
+			continue
+		}
+		if t.Config.Workflow[i].Role == "tester" {
+			return result.CheckFailure == "unavailable" && !result.Passed
+		}
+		if t.Config.Workflow[i].Writes() {
+			return false
+		}
+	}
+	return false
 }
 
 type Capabilities struct {

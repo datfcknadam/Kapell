@@ -173,7 +173,6 @@ func (m *conversation) workspaceKey(key string) tea.Cmd {
 		}
 		if w.path == m.project {
 			m.closePanel()
-			m.showRecovery()
 			return nil
 		}
 		if err := m.saveDraft(); err != nil {
@@ -199,7 +198,6 @@ func (m *conversation) workspaceKey(key string) tea.Cmd {
 		m.draftValue = m.draftText()
 		m.draftRevision = m.draftPersisted
 		m.refreshWorkspaces()
-		m.showRecovery()
 		return m.loadChangeSummary()
 	}
 	return nil

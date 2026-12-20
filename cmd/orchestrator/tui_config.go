@@ -78,7 +78,7 @@ func resourceFields(b domain.ResourceBudget, task bool) []settingField {
 func (m *conversation) openSettings(task bool) tea.Cmd {
 	form := &settingsForm{input: textinput.New()}
 	if task {
-		if m.task.ID == "" || m.updates != nil || m.verifying || (m.task.Terminal() && m.task.State != "completed") {
+		if m.task.ID == "" || m.updates != nil || m.verifying || !m.task.Automatic && m.task.Terminal() && m.task.State != "completed" {
 			m.notice = "Open an idle conversation to edit its limits."
 			return nil
 		}

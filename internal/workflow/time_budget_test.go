@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,47 @@ func TestLegacyTimeBudgetRecoversCompletedTurnIdleGap(t *testing.T) {
 	startTimeBudget(&task, now)
 	if !task.ExecutionStarted.Equal(start) || task.Config.Resources.MaxSeconds != 10800 || ExecutionElapsed(&task, now) != spent {
 		t.Fatalf("budget migration: %+v", task)
+	}
+}
+
+func TestNewRequestContinuesAfterExhaustedResources(t *testing.T) {
+	e, _ := setup(t)
+	calls := 0
+	plan := testPlanProvider{run: func(r domain.Request) (domain.Response, error) {
+		calls++
+		if calls == 2 && !strings.Contains(r.Prompt, "resource") {
+			t.Error("previous error missing from follow-up context")
+		}
+		return domain.Response{Text: "OK"}, nil
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{chatGPTPlan: plan}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Resources: domain.ResourceBudget{MaxTurns: 1, MaxSeconds: 30}, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+	task, err := e.NewAuto(t.Context(), ".", "Reply with exactly OK", cfg, ModelOverride{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = e.Run(t.Context(), task.ID, Options{})
+	if err != nil || task.State != "completed" {
+		t.Fatalf("first request: %s %v", task.State, err)
+	}
+	task.State, task.Message = "waiting_for_budget", "resource budget exhausted"
+	task.BudgetStarted = task.BudgetPaused.Add(-time.Minute)
+	if err := e.Store.Claim(task.ID, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Save(&task, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Release(task.ID, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	id := task.ID
+	task, err = e.Run(t.Context(), id, Options{FollowUp: "Reply with exactly NEXT"})
+	used, _ := ResourceCounts(&task)
+	current, _ := CurrentResourceCounts(&task)
+	if err != nil || task.ID != id || task.State != "completed" || calls != 2 || used != 2 || current != 1 || CurrentExecutionElapsed(&task, time.Now()) > 30*time.Second || ExecutionElapsed(&task, time.Now()) < time.Minute {
+		t.Fatalf("follow-up: state=%s calls=%d total=%d current=%d err=%v", task.State, calls, used, current, err)
 	}
 }

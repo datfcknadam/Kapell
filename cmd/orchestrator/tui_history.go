@@ -83,17 +83,21 @@ func (m *conversation) conversationContent() string {
 		for step := max(0, turn.Start); step < end; step++ {
 			r.writeStage(t, step, turn)
 		}
+		if i+1 < len(turns) && turn.State != "" && (turn.State != "completed" || turn.Message != "workflow completed") {
+			r.line(m.theme.warning.Render(friendly(turn.Message)))
+			r.line("")
+		}
 	}
 	if m.stream != "" && !r.streamShown {
 		r.line(m.theme.heading.Render("● Kapell") + m.theme.muted.Render(" · Responding"))
 		r.body(m.markdown(m.stream))
 		r.line("")
 	}
-	if t.Terminal() {
+	if t.Terminal() || m.updates == nil && strings.HasPrefix(t.State, "waiting_for_") {
 		r.line(m.completionSummary())
 	} else {
 		r.line(m.theme.muted.Render(routeSummary(t)))
-		if t.Message != "" && !m.hasInterruptedWrite() {
+		if t.Message != "" {
 			r.line(m.theme.warning.Render(friendly(t.Message)))
 		}
 	}

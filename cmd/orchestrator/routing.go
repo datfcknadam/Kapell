@@ -143,7 +143,7 @@ func aggregateStats(tasks []domain.Task) map[string]any {
 		if t.Terminal() {
 			b.finished++
 		}
-		if t.State == "completed" {
+		if t.State == "completed" && !t.VerificationUnavailable() {
 			b.successful++
 		}
 		decision := ""

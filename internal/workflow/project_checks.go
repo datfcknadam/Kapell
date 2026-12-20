@@ -1,19 +1,19 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
-	"context"
 	"kapell/internal/domain"
 	"kapell/internal/workspace"
 )
 
 const projectChecksPrefix = "PROJECT_CHECKS: "
 
-const projectChecksInstruction = `Discover and run relevant project verification using the project's own instructions, build files and existing test commands. Run checks in your sandbox after the final edits, sequentially, and make no further edits after those checks. Use the provided TMPDIR for disposable caches; preserve project files. If a necessary check is blocked by sandbox network or filesystem permissions, request the specific command approval through your provider tools. Proceed only if approval is granted. Report their outcome in the last line as PROJECT_CHECKS: {"status":"passed","commands":["command exactly as executed"],"reason":"brief explanation"}. Use status "failed" for observed failing checks, "unavailable" if they cannot run, or "not_applicable" only when the change needs no executable verification. List actual check commands (not file inspection commands), including commands attempted when checks are unavailable. Never invent results. `
+const projectChecksInstruction = `Discover and run relevant project verification using the project's own instructions, build files and existing test commands. Run checks in your sandbox after the final edits, sequentially, and make no further edits after those checks. Use the normal project check commands and existing dependency caches. Use TMPDIR only for disposable scratch data. Do not add offline flags or replace dependency caches unless the project or user explicitly requires that. If a necessary check is blocked by sandbox network or filesystem permissions, request specific command approval through your provider tools. If checking remains unavailable, report the reason and finish the implementation. Report their outcome in the last line as PROJECT_CHECKS: {"status":"passed","commands":["command exactly as executed"],"reason":"brief explanation"}. Use status "failed" for observed failing checks, "unavailable" if they cannot run, or "not_applicable" only when the change needs no executable verification. List actual check commands (not file inspection commands), including commands attempted when checks are unavailable. Never invent results. `
 
 type projectChecksReport struct {
 	Status   string   `json:"status"`
@@ -26,8 +26,9 @@ func automaticProjectChecks(t *domain.Task) bool {
 }
 
 func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
+	snapshotMatches := false
 	unavailable := func(reason string) domain.Result {
-		return domain.Result{ProjectChecks: "unavailable", CheckFailure: "unavailable", Text: "Project checks unavailable: " + reason + "\n"}
+		return domain.Result{ProjectChecks: "unavailable", CheckFailure: "unavailable", WorkspaceVerified: snapshotMatches, Text: "Project checks unavailable: " + reason + "\n"}
 	}
 	for i := len(t.Attempts) - 1; i >= 0; i-- {
 		a := t.Attempts[i]
@@ -38,8 +39,13 @@ func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
 			continue
 		}
 		if a.Status != "succeeded" || a.After != fingerprint {
-			return unavailable("no completed writer on this workspace snapshot")
+			if t.Config.Workflow[a.Step].ProviderCheck() && a.Before == fingerprint && fingerprint != "" {
+				snapshotMatches = true
+				return unavailable("verification executor did not complete: " + a.Failure)
+			}
+			return unavailable("no completed executor on this workspace snapshot")
 		}
+		snapshotMatches = true
 		text := a.VerificationReport
 		if text == "" {
 			result, ok := t.Results[a.Step]
@@ -61,7 +67,7 @@ func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
 			if strings.TrimSpace(report.Reason) == "" || len(report.Commands) != 0 {
 				return unavailable("missing explanation for inapplicable checks")
 			}
-			return domain.Result{Passed: true, ProjectChecks: "not_applicable", Text: "No executable project checks applicable: " + report.Reason + "\n"}
+			return domain.Result{Passed: true, WorkspaceVerified: true, ProjectChecks: "not_applicable", Text: "No executable project checks applicable: " + report.Reason + "\n"}
 		case "passed", "failed":
 		default:
 			return unavailable("unrecognized verification status")
@@ -94,7 +100,7 @@ func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
 		if report.Reason != "" {
 			evidence.WriteString(report.Reason + "\n")
 		}
-		r := domain.Result{Passed: !failed, ProjectChecks: report.Status, Text: evidence.String()}
+		r := domain.Result{Passed: !failed, WorkspaceVerified: true, ProjectChecks: report.Status, Text: evidence.String()}
 		if failed {
 			r.CheckFailure = "failed"
 		}
@@ -150,7 +156,7 @@ func pendingProjectCheck(t *domain.Task) int {
 }
 
 func CanResumeProjectChecks(t *domain.Task) bool {
-	return (t.State == "waiting_for_user" || t.State == "failed") && pendingProjectCheck(t) >= 0
+	return (t.State == "waiting_for_user" || t.State == "failed" || t.State == "completed") && pendingProjectCheck(t) >= 0
 }
 
 func (e Engine) prepareProjectCheckRetry(ctx context.Context, t *domain.Task) error {
@@ -177,4 +183,19 @@ func (e Engine) prepareProjectCheckRetry(ctx context.Context, t *domain.Task) er
 	return nil
 }
 
-const unavailableProjectChecksMessage = "Project checks unavailable; changes retained. Use /resume to retry verification and approve any necessary permissions."
+// An unavailable external check should not block another user request when the
+// completed source snapshot has been checked and remains unchanged.
+func completedUnverified(t *domain.Task) bool {
+	if !t.VerificationUnavailable() {
+		return false
+	}
+	for i := len(t.Config.Workflow) - 1; i >= turnStart(t); i-- {
+		if result, ok := t.Results[i]; ok && !result.Skipped && t.Config.Workflow[i].Role == "tester" {
+			return result.WorkspaceVerified
+		}
+	}
+	return false
+}
+
+const unavailableProjectChecksMessage = "Project checks unavailable; changes retained. Continue with a new message or retry with /resume."
+const completedUnverifiedMessage = "workflow completed; project checks unavailable. Continue the conversation or use /resume to retry checks."

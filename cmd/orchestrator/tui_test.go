@@ -895,8 +895,8 @@ func TestClearAndResumeTerminalConversation(t *testing.T) {
 	}
 }
 
-func TestTerminalConversationSendsNewTask(t *testing.T) {
-	for _, state := range []string{"failed", "cancelled"} {
+func TestInterruptedConversationAcceptsNextRequest(t *testing.T) {
+	for _, state := range []string{"failed", "cancelled", "waiting_for_user", "waiting_for_budget", "waiting_for_quota"} {
 		t.Run(state, func(t *testing.T) {
 			root := t.TempDir()
 			repo := filepath.Join(root, "repo")
@@ -913,11 +913,27 @@ func TestTerminalConversationSendsNewTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			previous := domain.Task{ID: "previous", State: state, Repo: repo, Automatic: true, Turns: []domain.Turn{{Objective: "Previous task"}}}
-			if err := store.Create(&previous); err != nil {
+			engine := workflow.Engine{Dir: root, Store: store}
+			cfg := domain.Config{Execution: domain.ExecutionLocal, ContextBytes: 65536, Checks: [][]string{{"git", "diff", "--check"}}, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+			previous, err := engine.NewAuto(t.Context(), repo, "run configured checks", cfg, workflow.ModelOverride{})
+			if err != nil {
 				t.Fatal(err)
 			}
-			m := newConversation(t.Context(), workflow.Engine{Dir: root, Store: store}, repo)
+			previous, err = engine.Run(t.Context(), previous.ID, workflow.Options{})
+			if err != nil || previous.State != "completed" {
+				t.Fatalf("initial: %s %v", previous.State, err)
+			}
+			previous.State, previous.Message = state, "Previous error"
+			if err := store.Claim(previous.ID, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Save(&previous, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Release(previous.ID, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			m := newConversation(t.Context(), engine, repo)
 			m.policy = filepath.Join(root, "config.yaml")
 			m.explicit = true
 			const config = `execution_mode: local
@@ -937,13 +953,13 @@ checks:
 			if err := os.WriteFile(m.policy, []byte(config), 0600); err != nil {
 				t.Fatal(err)
 			}
-			prompt := "Run configured checks\n" + strings.Repeat("### Новая задача\n", 200)
+			prompt := "Run configured checks"
 			if err := saveDraft(m.draftPath(), prompt); err != nil {
 				t.Fatal(err)
 			}
 			m.task, _ = store.Get(previous.ID)
 			m.loadDraft()
-			if !strings.Contains(m.screen(), "Enter new conversation") || m.editor.Value() != prompt {
+			if !strings.Contains(m.screen(), "Enter send") || m.editor.Value() != prompt {
 				t.Fatal("failed to restore the previous conversation and draft")
 			}
 			_, wait := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -952,17 +968,17 @@ checks:
 			}
 			m.work.Wait()
 			update := wait().(runUpdate)
-			if !update.done || update.err != nil || !update.saved || update.task.ID == previous.ID || update.task.State != "completed" {
-				t.Fatalf("new task was not completed: state=%s id=%s err=%v", update.task.State, update.task.ID, update.err)
+			if !update.done || update.err != nil || !update.saved || update.task.ID != previous.ID || update.task.Worktree != previous.Worktree || update.task.State != "completed" {
+				t.Fatalf("follow-up was not completed: state=%s id=%s err=%v", update.task.State, update.task.ID, update.err)
 			}
 			m.Update(update)
 			m.work.Wait()
-			if m.editor.Value() != "" || m.submitted != "" || m.task.ID != update.task.ID || len(m.task.Turns) != 1 || m.task.Turns[0].Objective != prompt {
-				t.Fatal("new conversation did not replace the completed submission")
+			if m.editor.Value() != "" || m.submitted != "" || m.task.ID != update.task.ID || len(m.task.Turns) != 2 || m.task.Turns[1].Objective != prompt {
+				t.Fatal("follow-up did not preserve the conversation")
 			}
 			old, err := store.Get(previous.ID)
-			if err != nil || old.State != state || len(old.Turns) != 1 || old.Turns[0].Objective != "Previous task" {
-				t.Fatal("previous conversation was modified", old.State, err)
+			if err != nil || old.State != "completed" || len(old.Turns) != 2 || old.Turns[0].State != state || old.Turns[0].Message != "Previous error" || !old.Results[0].Passed {
+				t.Fatal("previous outcome was lost", old.State, err)
 			}
 		})
 	}

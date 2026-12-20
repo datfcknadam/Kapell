@@ -152,8 +152,8 @@ func autoSteps(objective string, models ModelOverride) (string, int, []domain.St
 }
 
 func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride, checks *[][]string) error {
-	if !t.Automatic || t.State != "completed" {
-		return errors.New("continue a completed automatic task; resume an unfinished task first")
+	if !t.Automatic {
+		return errors.New("follow-up requests require an automatic conversation")
 	}
 	if err := validObjective(objective, t.Config.ContextBytes); err != nil {
 		return err
@@ -192,7 +192,8 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return err
 	}
 	now := time.Now()
-	started := now.Add(-ExecutionElapsed(t, now))
+	priorExecution := ExecutionElapsed(t, now)
+	started := now
 	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, project, t, started)
 	if err != nil {
 		return err
@@ -240,9 +241,24 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		e.log(t, "resumed project objective after clarification")
 	}
 	turn.Start = len(t.Config.Workflow)
+	turn.FreshBudget, turn.PriorExecution = true, priorExecution
 	if previous := currentTurn(t); previous != nil {
 		previous.Native = t.Native
+		previous.State, previous.Message = t.State, t.Message
 	}
+	// The previous turn is retained as history. An uncertain provider call is
+	// never replayed implicitly by a new user request.
+	for i := range t.Attempts {
+		a := &t.Attempts[i]
+		if a.Step >= turnStart(t) && a.Status == "running" {
+			a.Status = "interrupted"
+			if t.Config.Workflow[a.Step].Writes() {
+				a.Status = "interrupted_write"
+			}
+			a.FailureKind, a.Failure = "runtime_interrupted", "Previous execution ended before a terminal result was recorded"
+		}
+	}
+	t.PendingPrompt, t.PendingStep = "", 0
 	t.Native, t.Config.Native = nextNative, cfg.Native
 	t.Config.Checks, t.Config.AutoProjectChecks = cfg.Checks, cfg.AutoProjectChecks
 	t.Turns = append(t.Turns, turn)
@@ -275,6 +291,16 @@ func conversation(t *domain.Task, budget int) []domain.Exchange {
 				ex.Result = workspace.Limit(workspace.Clean(r.Text), min(800, budget-len(ex.Request)-64))
 				break
 			}
+		}
+		if turn.State != "" && (turn.State != "completed" || turn.Message != "workflow completed") {
+			status := turn.State + " " + turn.Message
+			for i := t.Turns[j+1].Start - 1; i >= turn.Start; i-- {
+				if result, ok := t.Results[i]; ok && !result.Skipped && !result.Passed && t.Config.Workflow[i].Role == "tester" {
+					status += "\n" + workspace.Limit(result.Text, 350)
+					break
+				}
+			}
+			ex.Result = workspace.Limit(workspace.Clean(status+"\n"+ex.Result), min(800, budget-len(ex.Request)-64))
 		}
 		if seen[ex] {
 			continue

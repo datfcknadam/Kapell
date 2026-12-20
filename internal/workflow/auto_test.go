@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,5 +175,70 @@ func TestAskEconomyAndExplicitOverride(t *testing.T) {
 	_, err = e.Ask(t.Context(), prompt, "gpt-6.3-astra", quality)
 	if err != nil || len(calls) != 2 || !calls[1].ExplicitModel || calls[1].Model != "gpt-6.3-astra" {
 		t.Fatalf("explicit override was lost: %+v %v", calls, err)
+	}
+}
+
+func TestAutomaticInterruptedWriteContinuesThroughChecksAndRepair(t *testing.T) {
+	e, repo := setup(t)
+	var roles []string
+	coder := testPlanProvider{caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true}, run: func(r domain.Request) (domain.Response, error) {
+		roles = append(roles, r.Role)
+		if r.Role == "implementer" {
+			if err := os.WriteFile(filepath.Join(r.Directory, "tracked.txt"), []byte("partial\n"), 0600); err != nil {
+				return domain.Response{}, err
+			}
+			return domain.Response{}, fmt.Errorf("provider connection closed")
+		}
+		if r.Role != "fixer" || !strings.Contains(r.Prompt, "provider connection closed") {
+			t.Errorf("unexpected repair prompt: %s %s", r.Role, r.Prompt)
+		}
+		return domain.Response{Text: "repaired"}, os.WriteFile(filepath.Join(r.Directory, "tracked.txt"), []byte("fixed\n"), 0600)
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{"codex": coder}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Checks: [][]string{{"grep", "-qx", "fixed", "tracked.txt"}}, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+	task, err := e.NewAuto(t.Context(), repo, "Update tracked.txt", cfg, ModelOverride{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = e.Run(t.Context(), task.ID, Options{})
+	if err != nil || task.State != "completed" || !slices.Equal(roles, []string{"implementer", "fixer"}) || task.Attempts[0].Status != "interrupted_write" || task.Results[1].Passed || !task.Results[3].Passed {
+		t.Fatalf("repair: state=%s roles=%v results=%+v err=%v", task.State, roles, task.Results, err)
+	}
+}
+
+func TestAutomaticContinuationAfterExplicitCancellation(t *testing.T) {
+	e, repo := setup(t)
+	calls := 0
+	plan := testPlanProvider{run: func(domain.Request) (domain.Response, error) {
+		calls++
+		return domain.Response{Text: "OK"}, nil
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{chatGPTPlan: plan}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+	task, err := e.NewAuto(t.Context(), repo, "Reply with exactly CANCEL", cfg, ModelOverride{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	id := task.ID
+	task, err = e.Run(t.Context(), id, Options{})
+	if err != nil || task.State != "cancelled" || calls != 0 {
+		t.Fatalf("cancel: state=%s calls=%d err=%v", task.State, calls, err)
+	}
+	budget := task.Config.Resources
+	budget.MaxSeconds = 120
+	task, err = e.SetResourceBudget(id, task.Config.Resources, budget)
+	if err != nil || task.Config.Resources.MaxSeconds != 120 {
+		t.Fatalf("edit limits after cancellation: %v", err)
+	}
+	task, err = e.Run(t.Context(), id, Options{FollowUp: "Reply with exactly OK"})
+	if err != nil || task.ID != id || task.State != "completed" || calls != 1 || task.Turns[0].State != "cancelled" {
+		t.Fatalf("continue: state=%s calls=%d err=%v", task.State, calls, err)
 	}
 }
