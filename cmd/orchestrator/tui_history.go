@@ -243,13 +243,17 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 		}
 		return
 	}
-	if stage.Role == "tester" {
+	if stage.Role == "tester" && !stage.ProviderCheck() {
 		if hasResult && !result.Skipped {
 			label := m.theme.success.Render("✓ Tester")
 			detail := "Local checks passed"
 			if !result.Passed {
 				label = m.theme.failure.Render("! Tester")
-				detail = "Local checks failed"
+				if result.CheckFailure == "unavailable" {
+					detail = "Project checks unavailable"
+				} else {
+					detail = "Local checks failed"
+				}
 			}
 			r.line(label + m.theme.muted.Render(" · local"))
 			r.body(detail + m.theme.muted.Render(" · /checks for details"))

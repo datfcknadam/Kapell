@@ -263,6 +263,23 @@ func componentCount(files []string) int {
 	return len(components)
 }
 
+// A roadmap or README updated alongside one source component does not add a
+// separate implementation component. The total changed-file limit still applies.
+func implementationComponentCount(files []string) int {
+	var source []string
+	for _, name := range files {
+		lower := strings.ToLower(name)
+		if lower == "readme.md" || lower == "changelog.md" || strings.HasPrefix(lower, "docs/") && strings.HasSuffix(lower, ".md") {
+			continue
+		}
+		source = append(source, name)
+	}
+	if len(source) == 0 {
+		return componentCount(files)
+	}
+	return componentCount(source)
+}
+
 func currentTurn(t *domain.Task) *domain.Turn {
 	if len(t.Turns) == 0 {
 		return nil
@@ -290,7 +307,7 @@ func (e Engine) expandReview(ctx context.Context, t *domain.Task) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	components := componentCount(snap.Files)
+	components := implementationComponentCount(snap.Files)
 	if components <= max(1, turn.ScopeComponents) && len(snap.Files) <= max(3, turn.ScopeFiles+1) {
 		return false, nil
 	}

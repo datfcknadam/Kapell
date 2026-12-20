@@ -283,3 +283,12 @@ func TestStageTimeoutUsesTaskResources(t *testing.T) {
 		t.Fatalf("explicit stage timeout was ignored: %s", got)
 	}
 }
+
+func TestDocumentationDoesNotExpandImplementationScope(t *testing.T) {
+	if got := implementationComponentCount([]string{"app/src/main/res/values/strings.xml", "docs/ROADMAP.md"}); got != 1 {
+		t.Fatalf("documentation counted as a second implementation component: %d", got)
+	}
+	if got := implementationComponentCount([]string{"internal/orders/value.go", "internal/billing/value.go", "docs/ROADMAP.md"}); got != 2 {
+		t.Fatalf("real multi-component change was lost: %d", got)
+	}
+}

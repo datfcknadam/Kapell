@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.12-rc"
+var version = "R23.13-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -917,7 +917,7 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 		m.notice = "Work is already running. Ctrl+C stops it."
 		return nil
 	}
-	if resume && (m.task.ID == "" || m.task.Terminal()) {
+	if resume && (m.task.ID == "" || m.task.Terminal() && !workflow.CanResumeProjectChecks(&m.task)) {
 		m.notice = "There is no unfinished task to resume."
 		if m.task.ID != "" && m.task.State != "completed" {
 			m.notice = "Task is " + m.task.State + ". Inspect changes with /diff or send a new request."

@@ -28,8 +28,8 @@ func TestAutomaticProjectChecksWithoutLanguageConfig(t *testing.T) {
 	}{
 		{name: "shell", command: "sh verify.sh", report: "passed", want: "completed"},
 		{name: "gradle", command: "sh gradlew testDebugUnitTest", report: "passed", want: "completed"},
-		{name: "unobserved", command: "sh verify.sh", report: "passed", omit: true, want: "failed"},
-		{name: "stale", command: "sh verify.sh", report: "passed", stale: true, want: "failed"},
+		{name: "unobserved", command: "sh verify.sh", report: "passed", omit: true, want: "waiting_for_user"},
+		{name: "stale", command: "sh verify.sh", report: "passed", stale: true, want: "waiting_for_user"},
 		{name: "repair", command: "sh verify.sh", report: "failed", repair: true, want: "completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,5 +148,100 @@ func TestConversationUsesCurrentChecksWhenOpeningFirstWorkspace(t *testing.T) {
 	task, err = e.Run(t.Context(), task.ID, Options{FollowUp: "Update notes.txt", FollowUpChecks: &checks})
 	if err != nil || task.State != "completed" || len(task.Config.Checks) != 0 || !task.Config.AutoProjectChecks || task.Results[2].ProjectChecks != "not_applicable" {
 		t.Fatalf("continuation: %s %+v %v", task.State, task.Results, err)
+	}
+}
+
+func TestUnavailableProjectChecksRetryOnlyVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		legacy, changesTree bool
+	}{{"paused", false, false}, {"legacy failed", true, false}, {"verifier changes source", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := setup(t)
+			source := t.TempDir()
+			if err := os.WriteFile(filepath.Join(source, "value.txt"), []byte("old\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(source, "verify.sh"), []byte("#!/bin/sh\ngrep -qx ready value.txt\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writes, verifies, approvals := 0, 0, 0
+			e.OnApproval = func(context.Context, domain.ApprovalRequest) domain.ApprovalDecision {
+				approvals++
+				return domain.ApproveOnce
+			}
+			coder := checkEventProvider{testPlanProvider: testPlanProvider{caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true}}, runWithEvents: func(ctx context.Context, r domain.Request, emit func(domain.ProviderEvent)) (domain.Response, error) {
+				switch r.Role {
+				case "implementer":
+					writes++
+					if err := os.WriteFile(filepath.Join(r.Directory, "value.txt"), []byte("ready\n"), 0600); err != nil {
+						return domain.Response{}, err
+					}
+					emit(domain.ProviderEvent{Kind: "item.completed", Command: &domain.CommandResult{Command: "sh verify.sh", ExitCode: 1}})
+					return domain.Response{Text: `PROJECT_CHECKS: {"status":"unavailable","commands":["sh verify.sh"],"reason":"cache permission required"}`}, nil
+				case "tester":
+					verifies++
+					if !r.Write || !strings.Contains(r.Prompt, "Verify the existing implementation only") || r.Approve == nil {
+						t.Fatalf("verification request: %+v", r)
+					}
+					if r.Approve(ctx, domain.ApprovalRequest{Kind: "Command", Details: "sh verify.sh", Choices: []domain.ApprovalDecision{domain.ApproveOnce, domain.Decline}}) != domain.ApproveOnce {
+						t.Fatal("missing permission decision")
+					}
+					if tc.changesTree {
+						if err := os.WriteFile(filepath.Join(r.Directory, "value.txt"), []byte("changed\n"), 0600); err != nil {
+							return domain.Response{}, err
+						}
+					}
+					if _, err := workspace.Check(ctx, r.Directory, []string{"sh", "verify.sh"}); err != nil && !tc.changesTree {
+						return domain.Response{}, err
+					}
+					emit(domain.ProviderEvent{Kind: "item.completed", Command: &domain.CommandResult{Command: "sh verify.sh", ExitCode: 0}})
+					return domain.Response{Text: `PROJECT_CHECKS: {"status":"passed","commands":["sh verify.sh"],"reason":"fixture"}`}, nil
+				default:
+					t.Fatalf("unexpected role %s", r.Role)
+					return domain.Response{}, nil
+				}
+			}}
+			e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+				return map[string]domain.Provider{"codex": coder}, nil
+			}
+			cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+			task, err := e.NewAuto(t.Context(), source, "Update value.txt", cfg, ModelOverride{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err = e.Run(t.Context(), task.ID, Options{})
+			if err != nil || task.State != "waiting_for_user" || writes != 1 || !CanResumeProjectChecks(&task) {
+				t.Fatalf("initial: %s %s writes=%d %v", task.State, task.Message, writes, err)
+			}
+			if tc.legacy {
+				task.State, task.Message = "failed", "validation or review did not pass"
+				task.Results[2], task.Results[3] = domain.Result{Passed: true, Skipped: true}, domain.Result{Passed: true, Skipped: true}
+				if err := e.Store.Claim(task.ID, "legacy"); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.Store.Save(&task, "legacy"); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.Store.Release(task.ID, "legacy"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			task, err = e.Run(t.Context(), task.ID, Options{})
+			want := "completed"
+			if tc.changesTree {
+				want = "waiting_for_user"
+			}
+			if err != nil || task.State != want || writes != 1 || verifies != 1 || approvals != 1 {
+				t.Fatalf("resume: %s %s results=%+v writes=%d verifies=%d approvals=%d err=%v", task.State, task.Message, task.Results, writes, verifies, approvals, err)
+			}
+			if tc.changesTree {
+				if _, err := e.Run(t.Context(), task.ID, Options{}); err == nil {
+					t.Fatal("verification changed source, but retry was accepted")
+				}
+			} else if task.Results[1].ProjectChecks != "passed" {
+				t.Fatalf("verification result %+v", task.Results[1])
+			}
+		})
 	}
 }

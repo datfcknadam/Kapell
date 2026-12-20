@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
+	"context"
 	"kapell/internal/domain"
+	"kapell/internal/workspace"
 )
 
 const projectChecksPrefix = "PROJECT_CHECKS: "
 
-const projectChecksInstruction = `Discover and run relevant project verification using the project's own instructions, build files and existing test commands. Run checks in your sandbox after the final edits, sequentially, and make no further edits after those checks. Report their outcome in the last line as PROJECT_CHECKS: {"status":"passed","commands":["command exactly as executed"],"reason":"brief explanation"}. Use status "failed" for observed failing checks, "unavailable" if they cannot run, or "not_applicable" only when the change needs no executable verification. List the actual check commands (not file inspection commands) for passed or failed status. Never invent results. `
+const projectChecksInstruction = `Discover and run relevant project verification using the project's own instructions, build files and existing test commands. Run checks in your sandbox after the final edits, sequentially, and make no further edits after those checks. Use the provided TMPDIR for disposable caches; preserve project files. If a necessary check is blocked by sandbox network or filesystem permissions, request the specific command approval through your provider tools. Proceed only if approval is granted. Report their outcome in the last line as PROJECT_CHECKS: {"status":"passed","commands":["command exactly as executed"],"reason":"brief explanation"}. Use status "failed" for observed failing checks, "unavailable" if they cannot run, or "not_applicable" only when the change needs no executable verification. List actual check commands (not file inspection commands), including commands attempted when checks are unavailable. Never invent results. `
 
 type projectChecksReport struct {
 	Status   string   `json:"status"`
@@ -31,17 +34,21 @@ func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
 		if a.Step < turnStart(t) {
 			break
 		}
-		if a.Step >= len(t.Config.Workflow) || !t.Config.Workflow[a.Step].Writes() {
+		if a.Step >= len(t.Config.Workflow) || !t.Config.Workflow[a.Step].NeedsWritableWorkspace() {
 			continue
 		}
 		if a.Status != "succeeded" || a.After != fingerprint {
 			return unavailable("no completed writer on this workspace snapshot")
 		}
-		result, ok := t.Results[a.Step]
-		if !ok {
-			return unavailable("writer result missing")
+		text := a.VerificationReport
+		if text == "" {
+			result, ok := t.Results[a.Step]
+			if !ok {
+				return unavailable("writer result missing")
+			}
+			text = result.Text
 		}
-		lines := strings.Split(strings.TrimSpace(result.Text), "\n")
+		lines := strings.Split(strings.TrimSpace(text), "\n")
 		data, ok := strings.CutPrefix(strings.TrimSpace(lines[len(lines)-1]), projectChecksPrefix)
 		var report projectChecksReport
 		if !ok || json.Unmarshal([]byte(data), &report) != nil {
@@ -62,7 +69,7 @@ func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
 		if len(report.Commands) == 0 || len(report.Commands) > 32 {
 			return unavailable("missing check commands")
 		}
-		var text strings.Builder
+		var evidence strings.Builder
 		failed := false
 		for _, command := range report.Commands {
 			var observed *domain.CommandResult
@@ -79,21 +86,21 @@ func projectCheckResult(t *domain.Task, fingerprint string) domain.Result {
 				return unavailable("check command could not execute: " + command)
 			}
 			failed = failed || observed.ExitCode != 0
-			fmt.Fprintf(&text, "%s: exit %d (sandbox)\n", observed.Command, observed.ExitCode)
+			fmt.Fprintf(&evidence, "%s: exit %d (sandbox)\n", observed.Command, observed.ExitCode)
 		}
 		if failed != (report.Status == "failed") {
 			return unavailable("verification report disagrees with command exit codes")
 		}
 		if report.Reason != "" {
-			text.WriteString(report.Reason + "\n")
+			evidence.WriteString(report.Reason + "\n")
 		}
-		r := domain.Result{Passed: !failed, ProjectChecks: report.Status, Text: text.String()}
+		r := domain.Result{Passed: !failed, ProjectChecks: report.Status, Text: evidence.String()}
 		if failed {
 			r.CheckFailure = "failed"
 		}
 		return r
 	}
-	return unavailable("no writer ran project checks")
+	return unavailable("no executor ran project checks")
 }
 
 func matchesProjectCommand(actual, reported string) bool {
@@ -117,3 +124,57 @@ func matchesProjectCommand(actual, reported string) bool {
 	}
 	return false
 }
+
+// A task with unavailable automatic checks retains its completed implementation.
+// Only the latest unresolved tester may be retried; later work must be absent.
+func pendingProjectCheck(t *domain.Task) int {
+	if !t.Automatic || !automaticProjectChecks(t) || t.Worktree == "" {
+		return -1
+	}
+	for i := len(t.Config.Workflow) - 1; i >= turnStart(t); i-- {
+		r, ok := t.Results[i]
+		if !ok || r.Skipped {
+			continue
+		}
+		if t.Config.Workflow[i].Role == "tester" && r.ProjectChecks == "unavailable" && r.CheckFailure == "unavailable" && !r.Passed && r.Fingerprint != "" {
+			for _, a := range t.Attempts {
+				if a.Step > i {
+					return -1
+				}
+			}
+			return i
+		}
+		return -1
+	}
+	return -1
+}
+
+func CanResumeProjectChecks(t *domain.Task) bool {
+	return (t.State == "waiting_for_user" || t.State == "failed") && pendingProjectCheck(t) >= 0
+}
+
+func (e Engine) prepareProjectCheckRetry(ctx context.Context, t *domain.Task) error {
+	i := pendingProjectCheck(t)
+	if i < 0 {
+		return nil
+	}
+	expected := t.Results[i].Fingerprint
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	if err != nil {
+		return err
+	}
+	if expected != snap.Fingerprint {
+		return fmt.Errorf("workspace changed since the unavailable check; inspect the retained changes before retrying")
+	}
+	step := &t.Config.Workflow[i]
+	step.Provider, step.VerificationFingerprint = "codex", expected
+	for j := i; j < len(t.Config.Workflow); j++ {
+		delete(t.Results, j)
+	}
+	t.State, t.Message = "pending", ""
+	t.FinishedAt = time.Time{}
+	e.log(t, "retrying project verification without repeating implementation")
+	return nil
+}
+
+const unavailableProjectChecksMessage = "Project checks unavailable; changes retained. Use /resume to retry verification and approve any necessary permissions."

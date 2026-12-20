@@ -93,3 +93,47 @@ func TestLocateProjectDoesNotDowngradeBrokenGit(t *testing.T) {
 		t.Fatal("broken Git metadata accepted")
 	}
 }
+
+func TestRuntimeTemporaryFilesDoNotAlterWorkspaceFingerprint(t *testing.T) {
+	for _, git := range []bool{false, true} {
+		name := "directory"
+		if git {
+			name = "git"
+		}
+		t.Run(name, func(t *testing.T) {
+			var dir, revision string
+			if git {
+				dir = contextFixture(t, map[string]string{"source.txt": "old\n"})
+				_, revision, _ = Locate(t.Context(), dir)
+			} else {
+				source := t.TempDir()
+				if err := os.WriteFile(filepath.Join(source, "source.txt"), []byte("old\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				dir = filepath.Join(t.TempDir(), "work")
+				revision = DirectoryRevision
+				if err := Prepare(t.Context(), source, revision, dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "source.txt"), []byte("new\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := Changes(t.Context(), dir, revision, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmp, err := os.MkdirTemp(dir, RuntimeTempPrefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tmp, "cache"), []byte("scratch\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			after, err := Changes(t.Context(), dir, revision, false)
+			if err != nil || after.Fingerprint != before.Fingerprint || after.FileCount != before.FileCount {
+				t.Fatalf("temp changed fingerprint: before=%+v after=%+v err=%v", before, after, err)
+			}
+		})
+	}
+}

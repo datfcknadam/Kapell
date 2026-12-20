@@ -70,7 +70,7 @@ func LocateProject(ctx context.Context, path string) (string, string, error) {
 func DirectoryFiles(ctx context.Context, dir string) ([]string, error) {
 	var files []string
 	if rg, err := exec.LookPath("rg"); err == nil {
-		cmd := Command(ctx, rg, "--files", "--hidden", "--no-require-git", "--no-ignore-parent", "-0", "-g", "!.git")
+		cmd := Command(ctx, rg, "--files", "--hidden", "--no-require-git", "--no-ignore-parent", "-0", "-g", "!.git", "-g", "!/"+RuntimeTempPrefix+"*")
 		cmd.Dir, cmd.Env = dir, Env(false)
 		out := bounded{remaining: 4 << 20}
 		cmd.Stdout = &out
@@ -96,7 +96,7 @@ func DirectoryFiles(ctx context.Context, dir string) ([]string, error) {
 				return err
 			}
 			name = filepath.ToSlash(name)
-			if directorySecret.MatchString(name) {
+			if directorySecret.MatchString(name) || RuntimeTempPath(name) {
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}
@@ -111,7 +111,7 @@ func DirectoryFiles(ctx context.Context, dir string) ([]string, error) {
 			return nil, err
 		}
 	}
-	files = slices.DeleteFunc(files, func(name string) bool { return !directoryFile(name) })
+	files = slices.DeleteFunc(files, func(name string) bool { return !directoryFile(name) || RuntimeTempPath(name) })
 	slices.Sort(files)
 	return slices.Compact(files), ctx.Err()
 }

@@ -63,7 +63,7 @@ func codexRolePolicy(role string) []string {
 	switch role {
 	case "analyst", "classifier", "planner", "reviewer", "summarizer":
 		return []string{"--disable", "memories", "-c", "skills.include_instructions=false"}
-	case "implementer", "fixer":
+	case "implementer", "fixer", "tester":
 		return []string{"--disable", "memories"}
 	default:
 		return nil
@@ -83,7 +83,7 @@ func codexTempPolicy(r domain.Request) ([]string, func(), error) {
 	if err != nil {
 		return nil, func() {}, err
 	}
-	dir, err := os.MkdirTemp(root, ".kapell-tmp-")
+	dir, err := os.MkdirTemp(root, workspace.RuntimeTempPrefix)
 	if err != nil {
 		return nil, func() {}, domain.UnavailableError{Reason: "Cannot create a temporary directory in the task worktree"}
 	}

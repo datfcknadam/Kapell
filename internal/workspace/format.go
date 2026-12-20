@@ -40,7 +40,7 @@ func CheckDiff(ctx context.Context, dir, revision string) error {
 	}
 	defer root.Close()
 	for _, name := range paths(out) {
-		if Sensitive(name) {
+		if Sensitive(name) || RuntimeTempPath(name) {
 			continue
 		}
 		info, err := root.Lstat(name)

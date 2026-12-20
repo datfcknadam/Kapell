@@ -109,7 +109,7 @@ var ErrUserCancelled = errors.New("task cancellation requested")
 func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.Task, runErr error) {
 	e.catalogs = make(map[string][]domain.Model)
 	t, err := e.Store.Get(id)
-	if err != nil || (t.Terminal() && opt.FollowUp == "") {
+	if err != nil || (t.Terminal() && opt.FollowUp == "" && !CanResumeProjectChecks(&t)) {
 		return t, err
 	}
 	owner := uuid()
@@ -118,7 +118,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 	}
 	defer e.Store.Release(id, owner)
 	t, err = e.Store.Get(id)
-	if err != nil || (t.Terminal() && opt.FollowUp == "") {
+	if err != nil || (t.Terminal() && opt.FollowUp == "" && !CanResumeProjectChecks(&t)) {
 		return t, err
 	}
 	save := func() error {
@@ -167,6 +167,11 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 			runErr = errors.Join(runErr, err)
 		}
 	}()
+	if opt.FollowUp == "" && CanResumeProjectChecks(&t) {
+		if err := e.prepareProjectCheckRetry(ctx, &t); err != nil {
+			return t, err
+		}
+	}
 	if opt.FollowUp != "" {
 		if err := e.appendTurn(ctx, &t, opt.FollowUp, opt.Models, opt.FollowUpChecks); err != nil {
 			return t, err
@@ -428,7 +433,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 		}
 	}
 	var registry map[string]domain.Provider
-	if slices.ContainsFunc(t.Config.Workflow[turnStart(&t):], func(step domain.Step) bool { return step.Role != "tester" }) {
+	if slices.ContainsFunc(t.Config.Workflow[turnStart(&t):], func(step domain.Step) bool { return step.Role != "tester" || step.ProviderCheck() }) {
 		registry, err = e.providerRegistry(t.Config.Providers)
 		if err != nil {
 			return t, err
@@ -579,7 +584,7 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 				continue
 			}
 			t.State = step.State()
-			if step.Role == "tester" {
+			if step.Role == "tester" && !step.ProviderCheck() {
 				if err := save(); err != nil {
 					return "", err
 				}
@@ -611,6 +616,10 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 					}
 				}
 				e.log(t, fmt.Sprintf("local checks passed=%t", result.Passed))
+				if automaticProjectChecks(t) && result.ProjectChecks == "unavailable" && result.CheckFailure == "unavailable" && result.Fingerprint != "" {
+					t.Message = unavailableProjectChecksMessage
+					return "waiting_for_user", save()
+				}
 				if err := save(); err != nil {
 					return "", err
 				}
@@ -1019,6 +1028,7 @@ func complete(t *domain.Task, i int, text string) {
 func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[string]domain.Provider, unavailable map[string]bool) (stageJob, string, error) {
 	var job stageJob
 	step := t.Config.Workflow[i]
+	writable := step.NeedsWritableWorkspace()
 	resources := t.Config.Resources
 	if reason := resourceGate(t, step); reason != "" && (step.Provider == "" || t.Config.Providers[step.Provider].Kind != "chatgpt") {
 		t.Message = reason
@@ -1027,6 +1037,10 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	prompt, before, err := e.buildPrompt(ctx, t, i)
 	if err != nil {
 		return job, "", err
+	}
+	if step.ProviderCheck() && step.VerificationFingerprint != before {
+		t.Message = "Workspace changed since verification was queued; inspect retained changes."
+		return job, "waiting_for_user", nil
 	}
 	used := map[string]bool{}
 	retry := 0
@@ -1088,9 +1102,12 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		remaining -= charge
 	}
 	kind := router.Kind(step.Role, t.Kind)
+	if step.ProviderCheck() {
+		kind = "testing"
+	}
 	planRoute := false
 	for name, p := range t.Config.Providers {
-		if !step.Writes() && p.Kind == "chatgpt-plan" && (step.Provider == "" || step.Provider == "auto" || step.Provider == name) {
+		if !writable && p.Kind == "chatgpt-plan" && (step.Provider == "" || step.Provider == "auto" || step.Provider == name) {
 			planRoute = true
 			break
 		}
@@ -1123,7 +1140,10 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		if (caps.Manual || caps.TestOnly) && (step.Provider == "" || step.Provider == "auto") {
 			continue
 		}
-		if (step.Writes() && !caps.Write) || (caps.Manual && step.Parallel != "") {
+		if step.ProviderCheck() && (!caps.Filesystem || !caps.Commands || t.Config.Providers[name].Kind != "codex") {
+			continue
+		}
+		if (writable && !caps.Write) || (caps.Manual && step.Parallel != "") {
 			continue
 		}
 		group := caps.QuotaGroup
@@ -1232,21 +1252,24 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		}
 	}
 	policy := resources.Routing(t.Config.Routing)
-	if t.Native != nil && t.Native.Escalated && step.Writes() && policy.EffortLimit() > domain.AutomaticEffortLevel(nativeEffort) {
+	if t.Native != nil && t.Native.Escalated && writable && policy.EffortLimit() > domain.AutomaticEffortLevel(nativeEffort) {
 		policy.MaxAutomaticReasoningEffort = nativeEffort
 	}
 	routeComplexity := t.Complexity
+	if step.ProviderCheck() {
+		routeComplexity = 1
+	}
 	if t.Automatic && step.Role == "fixer" && step.Model == "" && failedRole(t, i, "tester") {
 		routeComplexity = max(3, routeComplexity)
 	}
-	ranked := router.Select(candidates, policy, step.Model, kind, step.Writes(), step.Parallel != "", len(prompt), routeComplexity, retry)
+	ranked := router.Select(candidates, policy, step.Model, kind, writable, step.Parallel != "", len(prompt), routeComplexity, retry)
 	if len(ranked) == 0 {
 		if budgetBlocked {
 			t.Message = "paid inference would exceed the task budget"
 			return job, "waiting_for_budget", nil
 		}
 		if !limits && (resourceFiltered || (policy.EffortLimit() < t.Config.Routing.EffortLimit() &&
-			len(router.Select(candidates, t.Config.Routing, step.Model, kind, step.Writes(), step.Parallel != "", len(prompt), routeComplexity, retry)) != 0)) {
+			len(router.Select(candidates, t.Config.Routing, step.Model, kind, writable, step.Parallel != "", len(prompt), routeComplexity, retry)) != 0)) {
 			t.Message = "task resources exclude the available model, transport or reasoning effort"
 			return job, "waiting_for_budget", nil
 		}
@@ -1343,14 +1366,14 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	approvalPolicy := ""
 	if transport == "app-server" {
 		approvalPolicy = "never"
-		if step.Writes() && e.OnApproval != nil && t.Config.ApprovalPolicy != "never" {
+		if writable && e.OnApproval != nil && t.Config.ApprovalPolicy != "never" {
 			approvalPolicy = "on-request"
 		}
 	}
 	if !canReuseApprovalSession(t, chosen.Name, session, approvalPolicy) {
 		session = ""
 	}
-	if session == "" && step.Writes() && transport == "app-server" {
+	if session == "" && writable && transport == "app-server" {
 		session = affineSession(t, i, chosen.Name, chosen.Model.ID, effort, before, len(prompt))
 		if !canReuseApprovalSession(t, chosen.Name, session, approvalPolicy) {
 			session = ""
@@ -1362,7 +1385,7 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	q := quotaBefore[chosen.Name]
 	runtime := providerRuntime{id: t.Config.Providers[chosen.Name].Kind + "/" + transport, provider: registry[chosen.Name]}
 	a := domain.Attempt{Kind: kind, Runtime: runtime.ID(), QuotaBefore: &q, Step: i, Transport: transport, ApprovalPolicy: approvalPolicy, SessionReused: session != "", Reservation: chosen.Reservation, Provider: chosen.Name, Model: chosen.Model.ID, Effort: effort, Reason: reason, Started: time.Now(), Status: "running", Before: before, ContextBytes: len(prompt)}
-	if transport == "app-server" && t.Automatic && step.Writes() {
+	if transport == "app-server" && t.Automatic && writable {
 		a.ContextHashes = promptContextHashes(prompt)
 		a.ContextOmittedBytes = max(0, originalPromptBytes-len(prompt))
 	}
@@ -1372,7 +1395,7 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	e.log(t, reason)
 	t.Attempts = append(t.Attempts, a)
 	return stageJob{Attempt: len(t.Attempts) - 1, Provider: registry[chosen.Name], Runtime: runtime, Timeout: timeout(step, t.Config.Resources), Request: domain.Request{
-		TaskID: t.ID, Step: i, Role: step.Role, Prompt: prompt, Directory: t.Worktree, Session: session, Model: chosen.Model.ID, ExplicitModel: step.Model != "", Effort: effort, Write: step.Writes(), PaidAuthorized: chosen.Caps.Paid && t.Config.AllowPaid, PaidReservation: chosen.Reservation, MaxOutputTokens: step.MaxOutputTokens,
+		TaskID: t.ID, Step: i, Role: step.Role, Prompt: prompt, Directory: t.Worktree, Session: session, Model: chosen.Model.ID, ExplicitModel: step.Model != "", Effort: effort, Write: writable, PaidAuthorized: chosen.Caps.Paid && t.Config.AllowPaid, PaidReservation: chosen.Reservation, MaxOutputTokens: step.MaxOutputTokens,
 	}}, "", nil
 }
 
@@ -1464,6 +1487,11 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 			a.Status = "failed"
 		}
 		e.log(t, a.Provider+" "+a.Status+" "+a.Failure)
+		if step.ProviderCheck() {
+			t.Results[a.Step] = domain.Result{CheckFailure: "unavailable", ProjectChecks: "unavailable", Fingerprint: step.VerificationFingerprint, Text: a.Failure}
+			t.Message = unavailableProjectChecksMessage
+			return "waiting_for_user", nil
+		}
 		if step.Writes() {
 			snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
 			if err != nil {
@@ -1474,6 +1502,27 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 				t.Message = "provider stopped after changing the worktree (" + a.Failure + "). Inspect it and choose --accept-interrupted or --retry-interrupted"
 				return "waiting_for_user", nil
 			}
+		}
+		return "", nil
+	}
+	if step.ProviderCheck() {
+		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+		if err != nil {
+			return "", err
+		}
+		a.After, a.VerificationReport, a.Status = snap.Fingerprint, workspace.Clean(u.Response.Text), "succeeded"
+		if a.After != a.Before {
+			t.Results[a.Step] = domain.Result{CheckFailure: "unavailable", ProjectChecks: "unavailable", Fingerprint: a.Before, Text: "Verification changed the workspace; inspect the retained changes."}
+			t.Message = "Verification changed the workspace; inspect /diff before retrying."
+			return "waiting_for_user", nil
+		}
+		result := checks(ctx, t, step)
+		a.Validation, a.Feedback = &result.Passed, result.Text
+		t.Results[a.Step] = result
+		e.log(t, fmt.Sprintf("project verification passed=%t", result.Passed))
+		if result.ProjectChecks == "unavailable" && result.CheckFailure == "unavailable" {
+			t.Message = unavailableProjectChecksMessage
+			return "waiting_for_user", nil
 		}
 		return "", nil
 	}
@@ -1554,13 +1603,13 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 		h.GitDiffRef = ""
 	}
 	h.NextAction = step.Role
-	if readWorkspace && t.Kind != "text" && (step.Role == "planner" || step.Role == "analyst" || step.Role == "reviewer" || step.Writes()) {
+	if readWorkspace && t.Kind != "text" && (step.Role == "planner" || step.Role == "analyst" || step.Role == "reviewer" || step.NeedsWritableWorkspace()) {
 		query := workspace.ContextQuery{Objective: h.Objective, MaxFiles: 32,
 			Architecture: t.Kind == "architecture" || t.Kind == repositorySearchKind || t.Revision == workspace.DirectoryRevision, Directory: t.Revision == workspace.DirectoryRevision}
 		if n := len(h.Conversation); n > 0 {
 			query.Previous = h.Conversation[n-1].Request
 		}
-		if step.Writes() || step.Role == "reviewer" || step.Role == "planner" {
+		if step.NeedsWritableWorkspace() || step.Role == "reviewer" || step.Role == "planner" {
 			query.Changed = snap.Files
 		}
 		if direct {
@@ -1603,6 +1652,26 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 			break
 		}
 	}
+	if step.ProviderCheck() {
+		for j := len(t.Attempts) - 1; j >= 0; j-- {
+			a := t.Attempts[j]
+			if a.Step < turnStart(t) {
+				break
+			}
+			if !t.Config.Workflow[a.Step].NeedsWritableWorkspace() {
+				continue
+			}
+			for _, command := range a.Commands {
+				if command.ExitCode != 0 {
+					h.TestResults = append(h.TestResults, workspace.Limit(fmt.Sprintf("Previously observed command (exit %d): %s", command.ExitCode, command.Command), 500))
+					if len(h.TestResults) >= 5 {
+						break
+					}
+				}
+			}
+			break
+		}
+	}
 	h.CompletedSteps = unique(h.CompletedSteps)
 	h.PendingSteps = unique(h.PendingSteps)
 	h.Decisions = unique(h.Decisions)
@@ -1625,6 +1694,10 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 		prefix += "Complete the requested analysis and return the result. Do not edit files. "
 	case "planner":
 		prefix += "Return a concise implementation plan. Do not edit files. "
+	case "tester":
+		if step.ProviderCheck() {
+			prefix += "Verify the existing implementation only. Do not edit source, configuration or documentation. " + projectChecksInstruction
+		}
 	case "implementer", "fixer":
 		prefix += "Make the necessary edits in the worktree. Do not push, deploy or remove unrelated files. Return a concise summary. "
 		if automaticProjectChecks(t) {

@@ -175,6 +175,14 @@ type Snapshot struct {
 	Diff        string
 }
 
+// RuntimeTempPrefix is reserved for ephemeral executor-owned workspace files.
+const RuntimeTempPrefix = ".kapell-tmp-"
+
+func RuntimeTempPath(name string) bool {
+	first, _, _ := strings.Cut(filepath.ToSlash(name), "/")
+	return strings.HasPrefix(first, RuntimeTempPrefix)
+}
+
 func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot, error) {
 	if revision == DirectoryRevision {
 		return directoryChanges(ctx, dir, sendDiff)
@@ -188,7 +196,15 @@ func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot
 	if err != nil {
 		return snap, err
 	}
-	files := append(paths(changed), paths(untracked)...)
+	var temporary = map[string]bool{}
+	untrackedFiles := slices.DeleteFunc(paths(untracked), func(name string) bool {
+		if !RuntimeTempPath(name) {
+			return false
+		}
+		temporary["?? "+name] = true
+		return true
+	})
+	files := append(paths(changed), untrackedFiles...)
 	slices.Sort(files)
 	files = slices.Compact(files)
 	snap.FileCount = len(files)
@@ -197,7 +213,15 @@ func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot
 		return snap, err
 	}
 	h := sha256.New()
-	io.WriteString(h, status)
+	if len(temporary) > 0 {
+		for _, entry := range paths(status) {
+			if !temporary[entry] {
+				io.WriteString(h, entry+"\x00")
+			}
+		}
+	} else {
+		io.WriteString(h, status)
+	}
 	head, err := Git(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
 		return snap, err

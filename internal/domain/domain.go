@@ -9,17 +9,24 @@ import (
 )
 
 type Step struct {
-	MaxOutputTokens int    `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
-	Model           string `yaml:"model,omitempty" json:"model,omitempty"`
-	Role            string `yaml:"role" json:"role"`
-	Provider        string `yaml:"provider" json:"provider"`
-	Condition       string `yaml:"condition,omitempty" json:"condition,omitempty"`
-	Attempts        int    `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
-	Timeout         int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
-	Parallel        string `yaml:"parallel,omitempty" json:"parallel,omitempty"`
+	VerificationFingerprint string `yaml:"-" json:"verification_fingerprint,omitempty"`
+	MaxOutputTokens         int    `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
+	Model                   string `yaml:"model,omitempty" json:"model,omitempty"`
+	Role                    string `yaml:"role" json:"role"`
+	Provider                string `yaml:"provider" json:"provider"`
+	Condition               string `yaml:"condition,omitempty" json:"condition,omitempty"`
+	Attempts                int    `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
+	Timeout                 int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	Parallel                string `yaml:"parallel,omitempty" json:"parallel,omitempty"`
 }
 
 func (s Step) Writes() bool { return s.Role == "implementer" || s.Role == "fixer" }
+
+func (s Step) ProviderCheck() bool {
+	return s.Role == "tester" && s.Provider == "codex" && s.VerificationFingerprint != ""
+}
+
+func (s Step) NeedsWritableWorkspace() bool { return s.Writes() || s.ProviderCheck() }
 
 func (s Step) State() string {
 	return map[string]string{"classifier": "classifying", "analyst": "planning", "planner": "planning", "summarizer": "planning", "implementer": "implementing", "tester": "testing", "reviewer": "reviewing", "fixer": "fixing"}[s.Role]
@@ -219,6 +226,7 @@ type Attempt struct {
 	ToolActive          bool                `json:"tool_active,omitempty"`
 	Context             *ContextUsage       `json:"context,omitempty"`
 	Commands            []CommandResult     `json:"commands,omitempty"`
+	VerificationReport  string              `json:"verification_report,omitempty"`
 	RuntimeFiles        []string            `json:"runtime_files,omitempty"`
 	Validation          *bool               `json:"validation_passed,omitempty"`
 	Kind                string              `json:"kind,omitempty"`

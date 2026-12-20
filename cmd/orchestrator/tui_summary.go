@@ -158,7 +158,11 @@ func (m *conversation) completionSummary() string {
 		}
 		label, style := "✓ Checks passed", m.theme.success
 		if !r.Passed {
-			label, style = "! Checks failed or unavailable", m.theme.failure
+			if r.CheckFailure == "unavailable" {
+				label, style = "! Checks unavailable", m.theme.warning
+			} else {
+				label, style = "! Checks failed", m.theme.failure
+			}
 		}
 		fmt.Fprintln(&b, "  "+style.Render(label)+" · /checks")
 		// The aggregate tester result covers every configured command and
