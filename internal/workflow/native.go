@@ -164,6 +164,17 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 						return response, err
 					}
 					c, explanation := router.Adapt(ranked, policy, history)
+					rule, active, err := e.Store.ActiveOptimizationRule(cohort)
+					if err != nil {
+						explanation += "; optimization unavailable"
+					}
+					if active && err == nil {
+						if optimized, why, ok := router.ApplyOptimization(ranked, c, policy, rule, history); ok {
+							c, explanation = optimized, explanation+"; "+why
+						} else {
+							explanation += "; optimization " + rule.ID + " dormant under current route or evidence"
+						}
+					}
 					if policy.AdaptiveShadow {
 						reason += "; shadow: " + explanation
 					} else {

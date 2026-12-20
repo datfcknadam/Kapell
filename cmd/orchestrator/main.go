@@ -109,7 +109,7 @@ func command() *cobra.Command {
 	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
 	root.AddCommand(run)
 	root.AddCommand(autoCommand(state, policy), routeCommand(policy, state), statsCommand(state))
-	root.AddCommand(inspectCommand(state), reviewCommand(state), selfCommand(state, func() string { return dir }))
+	root.AddCommand(inspectCommand(state), reviewCommand(state), selfCommand(state, func() string { return dir }, policy))
 	var askModel string
 	ask := &cobra.Command{Use: "ask <prompt>", Short: "Run a text request directly through your ChatGPT plan", Args: cobra.ExactArgs(1),
 		RunE: state(func(cmd *cobra.Command, args []string, e workflow.Engine) error {

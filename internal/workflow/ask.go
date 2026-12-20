@@ -20,6 +20,18 @@ func (e Engine) Ask(ctx context.Context, prompt, model string, policy domain.Rou
 }
 
 func (e Engine) AskWithResources(ctx context.Context, prompt, model string, policy domain.RoutingPolicy, resources domain.ResourceBudget) (domain.Task, error) {
+	return e.askWithOutputLimit(ctx, prompt, model, policy, resources, 0)
+}
+
+func (e Engine) askWithOutputLimit(ctx context.Context, prompt, model string, policy domain.RoutingPolicy, resources domain.ResourceBudget, limit int) (domain.Task, error) {
+	task, err := e.prepareAsk(prompt, model, policy, resources, limit)
+	if err != nil {
+		return task, err
+	}
+	return e.executeAsk(ctx, task.ID)
+}
+
+func (e Engine) prepareAsk(prompt, model string, policy domain.RoutingPolicy, resources domain.ResourceBudget, limit int) (domain.Task, error) {
 	if strings.TrimSpace(prompt) == "" || len(prompt) > 131072 {
 		return domain.Task{}, errors.New("text prompt must be between 1 byte and 128 KiB")
 	}
@@ -29,7 +41,7 @@ func (e Engine) AskWithResources(ctx context.Context, prompt, model string, poli
 	cfg := domain.Config{
 		Routing: policy, Resources: resources, ContextBytes: max(16000, len(prompt)*2),
 		Providers: map[string]domain.ProviderConfig{chatGPTPlan: {Kind: chatGPTPlan}},
-		Workflow:  []domain.Step{{Role: "analyst", Provider: chatGPTPlan, Model: model, Attempts: 1}},
+		Workflow:  []domain.Step{{Role: "analyst", Provider: chatGPTPlan, Model: model, Attempts: 1, MaxOutputTokens: limit}},
 	}
 	if err := cfg.Validate(); err != nil {
 		return domain.Task{}, err
@@ -47,12 +59,16 @@ func (e Engine) AskWithResources(ctx context.Context, prompt, model string, poli
 	if err := e.Store.Create(&task); err != nil {
 		return domain.Task{}, err
 	}
+	return task, nil
+}
+
+func (e Engine) executeAsk(ctx context.Context, id string) (domain.Task, error) {
 	task, err := e.Run(ctx, id, Options{})
 	if err != nil || task.State == "completed" || task.State == "waiting_for_budget" {
 		return task, err
 	}
 	if task.State == "waiting_for_user" && strings.HasPrefix(task.Message, "no permitted model") {
-		return task, fmt.Errorf("no permitted ChatGPT model under %s routing: %s", policy.Profile(), task.Message)
+		return task, fmt.Errorf("no permitted ChatGPT model under %s routing: %s", task.Config.Routing.Profile(), task.Message)
 	}
 	return task, errors.New(task.Message)
 }

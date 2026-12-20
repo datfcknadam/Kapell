@@ -338,3 +338,8 @@ go test -tags livebench ./internal/workflow -run '^TestR12Live$' -count=1 -v
 ### R23.6 · Регрессия автоматического системного поиска
 
 `go test ./internal/workspace ./internal/workflow ./cmd/orchestrator -run 'Test(LocalDiskMounts|LargestRegularFileMetadata|LargestFile|ConversationLocalLargestFileResult)'` проверяет новую точку входа на изолированном дисковом fixture через штатные NewAuto/Run и реальный локальный find. Счётчик provider turns равен нулю даже с LLM-классификатором. CLI-smoke также завершился через обычный `auto` с конфигурацией по умолчанию и нулём provider turns.
+
+
+## R23.7 · Офлайн-самооптимизация
+
+Тесты `TestSelfOptimization*`, `TestOptimizationRuleRespectsCatalogAndPolicy` и `TestOptimizationReservationIsExclusive` моделируют хронологические наблюдения в SQLite. При достаточной выборке один mock-советчик предлагает переход low→minimal, контрольная выборка подтверждает его, следующие Fast и Native Single-pass используют правило. Проверены отбрасывание ухудшившегося контрольного результата, окупаемость советчика, отсутствие повторного запроса на той же выборке, откат, накопление правил и ограничение по политике и каталогу. Подставленные usage являются тестовыми данными.

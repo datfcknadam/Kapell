@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.6-rc"
+var version = "R23.7-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string

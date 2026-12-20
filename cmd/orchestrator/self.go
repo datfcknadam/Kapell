@@ -35,7 +35,7 @@ type selfRelease struct {
 	Previous string `json:"previous_sha256,omitempty"`
 }
 
-func selfCommand(state stateCommand, stateDir func() string) *cobra.Command {
+func selfCommand(state stateCommand, stateDir, policy func() string) *cobra.Command {
 	c := &cobra.Command{Use: "self", Short: "Build and install checked local Kapell releases"}
 	var repo, taskID string
 	for _, action := range []string{"status", "build", "validate", "promote", "rollback"} {
@@ -59,6 +59,7 @@ func selfCommand(state stateCommand, stateDir func() string) *cobra.Command {
 		})
 		c.AddCommand(sub)
 	}
+	c.AddCommand(optimizationCommand(state, policy))
 	return c
 }
 

@@ -1141,6 +1141,9 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			continue
 		}
 		for _, model := range models {
+			if step.MaxOutputTokens > 0 && model.MaxOutput > 0 && int64(step.MaxOutputTokens) > model.MaxOutput {
+				continue
+			}
 			if (step.Model != "" && model.ID != step.Model) || (t.Automatic && domain.IsAstra(model.ID)) {
 				continue
 			}
@@ -1238,6 +1241,17 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			return job, "", err
 		}
 		adapted, explanation := router.Adapt(ranked, policy, history)
+		rule, active, err := e.Store.ActiveOptimizationRule(cohort)
+		if err != nil {
+			explanation += "; optimization unavailable"
+		}
+		if active && err == nil {
+			if optimized, reason, ok := router.ApplyOptimization(ranked, adapted, policy, rule, history); ok {
+				adapted, explanation = optimized, explanation+"; "+reason
+			} else {
+				explanation += "; optimization " + rule.ID + " dormant under current route or evidence"
+			}
+		}
 		if policy.AdaptiveShadow {
 			decision = "shadow: " + explanation
 		} else {
@@ -1312,7 +1326,7 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	e.log(t, reason)
 	t.Attempts = append(t.Attempts, a)
 	return stageJob{Attempt: len(t.Attempts) - 1, Provider: registry[chosen.Name], Runtime: runtime, Timeout: timeout(step, t.Config.Resources), Request: domain.Request{
-		TaskID: t.ID, Step: i, Role: step.Role, Prompt: prompt, Directory: t.Worktree, Session: session, Model: chosen.Model.ID, ExplicitModel: step.Model != "", Effort: effort, Write: step.Writes(), PaidAuthorized: chosen.Caps.Paid && t.Config.AllowPaid, PaidReservation: chosen.Reservation,
+		TaskID: t.ID, Step: i, Role: step.Role, Prompt: prompt, Directory: t.Worktree, Session: session, Model: chosen.Model.ID, ExplicitModel: step.Model != "", Effort: effort, Write: step.Writes(), PaidAuthorized: chosen.Caps.Paid && t.Config.AllowPaid, PaidReservation: chosen.Reservation, MaxOutputTokens: step.MaxOutputTokens,
 	}}, "", nil
 }
 

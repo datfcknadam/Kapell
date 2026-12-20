@@ -9,13 +9,14 @@ import (
 )
 
 type Step struct {
-	Model     string `yaml:"model,omitempty" json:"model,omitempty"`
-	Role      string `yaml:"role" json:"role"`
-	Provider  string `yaml:"provider" json:"provider"`
-	Condition string `yaml:"condition,omitempty" json:"condition,omitempty"`
-	Attempts  int    `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
-	Timeout   int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
-	Parallel  string `yaml:"parallel,omitempty" json:"parallel,omitempty"`
+	MaxOutputTokens int    `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
+	Model           string `yaml:"model,omitempty" json:"model,omitempty"`
+	Role            string `yaml:"role" json:"role"`
+	Provider        string `yaml:"provider" json:"provider"`
+	Condition       string `yaml:"condition,omitempty" json:"condition,omitempty"`
+	Attempts        int    `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
+	Timeout         int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	Parallel        string `yaml:"parallel,omitempty" json:"parallel,omitempty"`
 }
 
 func (s Step) Writes() bool { return s.Role == "implementer" || s.Role == "fixer" }
@@ -100,6 +101,10 @@ func (c Config) Validate() error {
 	for _, step := range c.Workflow {
 		if step.State() == "" || step.Attempts < 0 || step.Attempts > 10 || step.Timeout < 0 || step.Timeout > 86400 {
 			return fmt.Errorf("invalid step %q", step.Role)
+		}
+		if step.MaxOutputTokens < 0 || step.MaxOutputTokens > 4096 ||
+			(step.MaxOutputTokens > 0 && (step.Role != "analyst" || c.Providers[step.Provider].Kind != "chatgpt-plan")) {
+			return fmt.Errorf("invalid output token bound for %q", step.Role)
 		}
 		switch step.Condition {
 		case "":
