@@ -359,3 +359,54 @@ func TestSelfOptimizationSkipsUnprofitableAdvisor(t *testing.T) {
 		t.Fatalf("unprofitable cycle=%+v err=%v", cycle, err)
 	}
 }
+
+func TestBackgroundOptimizationCycle(t *testing.T) {
+	e, _ := setup(t)
+	cfg := optimizationConfig()
+	seedOptimizationHistory(t, e, "background", false, 1)
+	report, err := e.OptimizationReport(t.Context(), cfg)
+	if err != nil || !report.Ready {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+	calls := 0
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{chatGPTPlan: testPlanProvider{
+			models: []domain.Model{{ID: domain.GPT6Luna, Efforts: []string{"minimal", "low"}}},
+			run: func(r domain.Request) (domain.Response, error) {
+				calls++
+				body, _ := json.Marshal(advisorProposal{Select: []string{report.Opportunities[0].Rule.ID}, Reason: "measured improvement"})
+				return domain.Response{Text: string(body), Model: r.Model, Effort: r.Effort, Usage: optimizationUsage(400, 0, 50)}, nil
+			},
+		}}, nil
+	}
+	check, err := e.OptimizeBackground(t.Context(), cfg, 0)
+	if err != nil || !check.Ready || calls != 0 {
+		t.Fatalf("local-only: %+v / %v / %d", check, err, calls)
+	}
+	cfg.Routing.AdaptiveShadow = true
+	check, err = e.OptimizeBackground(t.Context(), cfg, 24*time.Hour)
+	if err != nil || !check.Ready || calls != 0 {
+		t.Fatalf("shadow: %+v / %v / %d", check, err, calls)
+	}
+	cfg.Routing.AdaptiveShadow = false
+	check, err = e.OptimizeBackground(t.Context(), cfg, 24*time.Hour)
+	if err != nil || check.RunState != "validated" || check.Active != report.EvidenceID || calls != 1 {
+		t.Fatalf("cycle: %+v / %v / %d", check, err, calls)
+	}
+	if err := e.Store.RollbackOptimization(); err != nil {
+		t.Fatal(err)
+	}
+	check, err = e.OptimizeBackground(t.Context(), cfg, 24*time.Hour)
+	if err != nil || check.Active != "" || calls != 1 {
+		t.Fatalf("replayed rollback: %+v / %v / %d", check, err, calls)
+	}
+	seedOptimizationHistory(t, e, "additional", false, 1)
+	check, err = e.OptimizeBackground(t.Context(), cfg, 24*time.Hour)
+	if err != nil || !check.Ready || check.EvidenceID == report.EvidenceID || check.Active != "" || calls != 1 {
+		t.Fatalf("cooldown: %+v / %v / %d", check, err, calls)
+	}
+	persisted, err := e.Store.OptimizationBackgroundCheck()
+	if err != nil || persisted.EvidenceID != check.EvidenceID || persisted.CheckedAt.IsZero() {
+		t.Fatalf("persisted: %+v / %v", persisted, err)
+	}
+}

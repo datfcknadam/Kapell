@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -289,10 +290,15 @@ func (e Engine) Optimize(ctx context.Context, cfg domain.Config, maxModelTurns i
 		return OptimizationCycle{}, errors.New("an optimization cycle permits at most one advisor turn")
 	}
 	report, err := e.OptimizationReport(ctx, cfg)
-	cycle := OptimizationCycle{Report: report}
 	if err != nil {
-		return cycle, err
+		return OptimizationCycle{Report: report}, err
 	}
+	return e.optimizeReport(ctx, cfg, report, maxModelTurns, apply, 0)
+}
+
+func (e Engine) optimizeReport(ctx context.Context, cfg domain.Config, report OptimizationReport, maxModelTurns int, apply bool, backgroundInterval time.Duration) (OptimizationCycle, error) {
+	cycle := OptimizationCycle{Report: report}
+	var err error
 	cycle.State, err = e.Store.OptimizationState()
 	if err != nil {
 		return cycle, err
@@ -307,17 +313,29 @@ func (e Engine) Optimize(ctx context.Context, cfg domain.Config, maxModelTurns i
 		return cycle, errors.New("advisor inference requires --max-model-turns 1")
 	}
 	run := domain.OptimizationRun{ID: report.EvidenceID, State: "reserved", ExpectedActive: cycle.State.Active, Created: time.Now(), AdvisorEstimate: report.EstimatedAdvisorMax}
-	reserved, err := e.Store.ReserveOptimization(run)
+	var reserved bool
+	if backgroundInterval > 0 {
+		reserved, err = e.Store.ReserveBackgroundOptimization(&run, backgroundInterval)
+	} else {
+		reserved, err = e.Store.ReserveOptimization(run)
+	}
 	if err != nil {
 		return cycle, err
 	}
 	if !reserved {
 		prior, err := e.Store.OptimizationRun(run.ID)
+		if backgroundInterval > 0 && errors.Is(err, sql.ErrNoRows) {
+			cycle.Report.Reason = "background allowance is cooling down or another task is running"
+			return cycle, nil
+		}
 		if err != nil {
 			return cycle, err
 		}
 		cycle.Run = &prior
-		if apply && prior.State == "validated" {
+		if backgroundInterval > 0 {
+			cycle.Report.Reason = "evidence already reserved or evaluated"
+		}
+		if apply && backgroundInterval == 0 && prior.State == "validated" {
 			cycle.State, err = e.ApplyOptimization(ctx, cfg, prior.ID)
 		}
 		return cycle, err

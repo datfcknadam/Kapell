@@ -24,6 +24,8 @@
 - `kapell self optimize apply <evidence-id>` — повторно проверить и активировать сохранённого кандидата локально.
 - `kapell self optimize status` / `kapell self optimize rollback` — текущие правила и возврат предыдущего поколения без inference.
 
+На macOS `kapell self optimize background start` запускает локальную проверку раз в час через пользовательский LaunchAgent. `--advisor-interval 24h` разрешает максимум один фоновый запрос за скользящие 24 часа с автоматическим применением проверенного решения. Состояние видно через `kapell self optimize background status`, расписание снимается через `kapell self optimize background stop`. `background tick` выполняет отдельную проверку и подходит для системного планировщика на других платформах.
+
 При недостаточной выборке, малой ожидаемой экономии или повторной обработке той же выборки новый модельный запрос отсутствует. Явные модельные overrides, лимиты effort, каталог, бюджет и `adaptive_shadow` остаются обязательными для исполнения.
 
 

@@ -75,5 +75,6 @@ func optimizationCommand(state stateCommand, policy func() string) *cobra.Comman
 			}
 			return printJSON(cmd.OutOrStdout(), status)
 		})})
+	c.AddCommand(backgroundOptimizationCommand(state, policy))
 	return c
 }

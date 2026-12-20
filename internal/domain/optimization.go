@@ -24,18 +24,31 @@ type OptimizationRule struct {
 }
 
 type OptimizationRun struct {
-	ID                string             `json:"id"`
-	State             string             `json:"state"`
-	ExpectedActive    string             `json:"expected_active,omitempty"`
-	Created           time.Time          `json:"created"`
-	Finished          time.Time          `json:"finished,omitzero"`
-	AdvisorTask       string             `json:"advisor_task,omitempty"`
-	AdvisorEstimate   int                `json:"advisor_estimate,omitempty"`
-	AdvisorUsage      Usage              `json:"advisor_usage,omitzero"`
-	ValidationSavings int64              `json:"validation_savings,omitempty"`
-	Reason            string             `json:"reason,omitempty"`
-	Rules             []OptimizationRule `json:"rules,omitempty"`
-	EffectiveRules    []OptimizationRule `json:"effective_rules,omitempty"`
+	ID                   string             `json:"id"`
+	State                string             `json:"state"`
+	ExpectedActive       string             `json:"expected_active,omitempty"`
+	Created              time.Time          `json:"created"`
+	BackgroundReservedAt int64              `json:"background_reserved_at,omitempty"`
+	Finished             time.Time          `json:"finished,omitzero"`
+	AdvisorTask          string             `json:"advisor_task,omitempty"`
+	AdvisorEstimate      int                `json:"advisor_estimate,omitempty"`
+	AdvisorUsage         Usage              `json:"advisor_usage,omitzero"`
+	ValidationSavings    int64              `json:"validation_savings,omitempty"`
+	Reason               string             `json:"reason,omitempty"`
+	Rules                []OptimizationRule `json:"rules,omitempty"`
+	EffectiveRules       []OptimizationRule `json:"effective_rules,omitempty"`
+}
+
+type OptimizationBackgroundCheck struct {
+	CheckedAt    time.Time `json:"checked_at"`
+	Observations int64     `json:"observations"`
+	Cohorts      int       `json:"cohorts"`
+	Ready        bool      `json:"ready"`
+	EvidenceID   string    `json:"evidence_id,omitempty"`
+	Reason       string    `json:"reason"`
+	RunID        string    `json:"run_id,omitempty"`
+	RunState     string    `json:"run_state,omitempty"`
+	Active       string    `json:"active,omitempty"`
 }
 
 type OptimizationState struct {

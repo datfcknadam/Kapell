@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"kapell/internal/domain"
 )
@@ -93,6 +94,63 @@ func (s *Store) ReserveOptimization(run domain.OptimizationRun) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// ReserveBackgroundOptimization commits the evidence reservation and rolling
+// advisor allowance in one statement, even across processes or a crash.
+func (s *Store) ReserveBackgroundOptimization(run *domain.OptimizationRun, interval time.Duration) (bool, error) {
+	if interval < 24*time.Hour {
+		return false, errors.New("background advisor interval must be at least 24h")
+	}
+	now := time.Now()
+	run.BackgroundReservedAt = now.UnixMilli()
+	payload, err := json.Marshal(run)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO optimization_runs(id, payload)
+		SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM optimization_runs
+		WHERE json_extract(CAST(payload AS TEXT),'$.background_reserved_at') > ?)
+		AND NOT EXISTS (SELECT 1 FROM tasks WHERE owner<>'' AND expires>?)`,
+		run.ID, payload, now.Add(-interval).UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *Store) LastBackgroundAdvisor() (time.Time, error) {
+	var last int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(json_extract(CAST(payload AS TEXT),'$.background_reserved_at')),0) FROM optimization_runs`).Scan(&last)
+	if last == 0 || err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(last), nil
+}
+
+func (s *Store) SaveOptimizationBackgroundCheck(check domain.OptimizationBackgroundCheck) error {
+	payload, err := json.Marshal(check)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO optimization_background(singleton, checked_at, payload) VALUES(1,?,?)
+		ON CONFLICT(singleton) DO UPDATE SET checked_at=excluded.checked_at,payload=excluded.payload
+		WHERE excluded.checked_at>=optimization_background.checked_at`, check.CheckedAt.UnixMilli(), payload)
+	return err
+}
+
+func (s *Store) OptimizationBackgroundCheck() (domain.OptimizationBackgroundCheck, error) {
+	var check domain.OptimizationBackgroundCheck
+	var payload []byte
+	err := s.db.QueryRow(`SELECT payload FROM optimization_background WHERE singleton=1`).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return check, nil
+	}
+	if err != nil {
+		return check, err
+	}
+	return check, json.Unmarshal(payload, &check)
 }
 
 func (s *Store) SaveOptimizationRun(run domain.OptimizationRun) error {

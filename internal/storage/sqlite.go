@@ -45,6 +45,7 @@ func Open(dir string) (*Store, error) {
 		CREATE TABLE IF NOT EXISTS quotas (name TEXT PRIMARY KEY, reset INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS optimization_runs (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
 		CREATE TABLE IF NOT EXISTS optimization_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), active TEXT NOT NULL, previous TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS optimization_background (singleton INTEGER PRIMARY KEY CHECK(singleton=1), checked_at INTEGER NOT NULL, payload BLOB NOT NULL);
 		INSERT OR IGNORE INTO optimization_state(singleton, active, previous) VALUES(1, '', '');`)
 	if err != nil {
 		db.Close()
