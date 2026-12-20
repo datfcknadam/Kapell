@@ -44,6 +44,8 @@ func (HeuristicClassifier) Classify(_ context.Context, req ClassificationContext
 	switch kind {
 	case "text", "classification", "summarization":
 		p.Intent, p.Scope = domain.IntentConversation, domain.ScopeNone
+	case string(domain.IntentRepositorySearch):
+		p.Intent, p.RequiresContext = domain.IntentRepositorySearch, true
 	case "architecture", "planning":
 		p.Intent, p.RequiresContext = domain.IntentArchitecture, true
 	case "research", "code_review":

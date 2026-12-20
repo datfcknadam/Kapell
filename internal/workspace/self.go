@@ -10,6 +10,18 @@ import (
 
 // IsKapell identifies the original source at the pinned revision.
 func IsKapell(ctx context.Context, dir, revision string) (bool, error) {
+	if revision == DirectoryRevision {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return false, err
+		}
+		defer root.Close()
+		if !regularContextFile(root, "go.mod") {
+			return false, nil
+		}
+		module, err := root.ReadFile("go.mod")
+		return strings.HasPrefix(strings.TrimSpace(string(module)), "module kapell\n"), err
+	}
 	file, err := Git(ctx, dir, "ls-tree", "--name-only", revision, "--", "go.mod")
 	if err != nil || strings.TrimSpace(file) == "" {
 		return false, err
@@ -21,6 +33,21 @@ func IsKapell(ctx context.Context, dir, revision string) (bool, error) {
 // SelfChanges permits routine UI, test and documentation edits. Runtime policy
 // changes must go through a separately approved developer change and release.
 func SelfChanges(ctx context.Context, dir, revision string) error {
+	if revision == DirectoryRevision {
+		snap, err := Changes(ctx, dir, revision, false)
+		if err != nil {
+			return err
+		}
+		if snap.FileCount != len(snap.Files) {
+			return fmt.Errorf("self-hosting changes to protected files require separate approval")
+		}
+		for _, name := range snap.Files {
+			if !SelfPathAllowed(name) {
+				return fmt.Errorf("self-hosting changes to %q require separate approval", name)
+			}
+		}
+		return nil
+	}
 	changed, err := Git(ctx, dir, "diff", "--name-only", "--no-renames", "-z", revision, "--")
 	if err != nil {
 		return err

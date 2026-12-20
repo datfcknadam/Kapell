@@ -24,6 +24,9 @@ func FormatGo(name, source string) (string, error) {
 
 // CheckDiff covers the tracked diff and regular, non-sensitive new files.
 func CheckDiff(ctx context.Context, dir, revision string) error {
+	if revision == DirectoryRevision {
+		return checkDirectoryDiff(ctx, dir)
+	}
 	if _, err := Git(ctx, dir, "diff", "--check", "--no-ext-diff", revision, "--"); err != nil {
 		return fmt.Errorf("git diff --check: %w", err)
 	}

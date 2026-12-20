@@ -192,10 +192,10 @@ func Intent(objective string) (string, int) {
 	has := func(words ...string) bool {
 		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(s, word) })
 	}
-	write := has("implement", "add ", "fix ", "adjust ", "edit ", "modify ", "replace ", "change ", "refactor", "create ", "rename ", "remove ", "update ", "delete ", "rewrite ", "переимен", "удали", "обнови", "рефактор", "сделай", "реализ", "добав", "исправ", "замени", "измени", "перепиши", "создай")
+	write := has("implement", "add ", "fix ", "adjust ", "edit ", "modify ", "replace ", "change ", "refactor", "create ", "rename ", "remove ", "update ", "delete ", "rewrite ", "переимен", "удали", "обнови", "рефактор", "сделай", "реализ", "добав", "исправ", "замени", "измени", "перепиши", "создай", "продолжи разработ", "продолжай разработ", "продолжи его выполнять", "продолжи выполнение", "продолжи работу", "продолжи реализ", "continue working", "continue development", "resume development", "continue implementing")
 	if slices.ContainsFunc([]string{"how ", "why ", "what is ", "explain ", "как ", "почему ", "объясни ", "расскажи "},
 		func(prefix string) bool { return strings.HasPrefix(s, prefix) }) {
-		if has("repo", "codebase", "репозитори", "проекте") || sourcePathMention.MatchString(s) {
+		if has("repo", "codebase", "репозитори", "проекте", "the project", "this project", "our project", "этого проекта", "текущего проекта") || sourcePathMention.MatchString(s) {
 			return "architecture", 2
 		}
 		return "text", 1
@@ -213,7 +213,7 @@ func Intent(objective string) (string, int) {
 		return kind, complexity
 	}
 	if !write && (strings.HasSuffix(s, "?") || has("explain ", "what is ", "tell me", "объясни", "расскажи", "ответь")) {
-		if has("repo", "codebase", "репозитори", "проекте") || sourcePathMention.MatchString(s) {
+		if has("repo", "codebase", "репозитори", "проекте", "the project", "this project", "our project", "этого проекта", "текущего проекта") || sourcePathMention.MatchString(s) {
 			return "architecture", 2
 		}
 		return "text", 1
@@ -225,6 +225,9 @@ func Intent(objective string) (string, int) {
 		return "code_editing", 2
 	}
 	if !write {
+		if has("найди", "определи", "покажи", "find ", "locate ", "show ") && has("этап разработки", "development stage", "project milestone", "текущий этап") {
+			return string(domain.IntentRepositorySearch), 1
+		}
 		switch kind {
 		case "research", "planning", "architecture", "code_review":
 			return kind, complexity

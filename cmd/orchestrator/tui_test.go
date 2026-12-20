@@ -1071,3 +1071,20 @@ func TestConversationLocalLargestFileResult(t *testing.T) {
 		t.Fatalf("search was reported as repository verification: %s", got)
 	}
 }
+
+func TestWorkspaceSelectionWithoutGit(t *testing.T) {
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newConversation(t.Context(), workflow.Engine{}, project)
+	m.editor.SetValue("continue development")
+	m.command("/workspace")
+	if len(m.workspaces) != 1 || m.workspaces[0].revision != workspace.DirectoryRevision || !strings.Contains(m.workspaceContent(), "Project without Git") {
+		t.Fatal(m.workspaceContent())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.project != project || m.editor.Value() != "continue development" {
+		t.Fatalf("directory selection lost project or draft: %s %q", m.project, m.editor.Value())
+	}
+}

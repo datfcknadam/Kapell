@@ -21,6 +21,7 @@ type ContextQuery struct {
 	Revision            string // optional pinned-tree metadata for classification before worktree creation
 	Changed             []string
 	Architecture        bool
+	Directory           bool
 	Bytes, MaxFiles     int
 }
 
@@ -142,7 +143,15 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 		}
 		args = []string{"ls-tree", "-r", "-z", q.Revision}
 	}
-	raw, err := Git(ctx, dir, args...)
+	var names []string
+	var err error
+	if q.Directory {
+		names, err = DirectoryFiles(ctx, dir)
+	} else {
+		var raw string
+		raw, err = Git(ctx, dir, args...)
+		names = paths(raw)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -153,7 +162,7 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 	defer root.Close()
 	current, previous := contextTerms(q.Objective), contextTerms(q.Previous)
 	files := make(map[string]ContextCandidate)
-	for _, name := range paths(raw) {
+	for _, name := range names {
 		if q.Revision != "" {
 			metadata, file, ok := strings.Cut(name, "\t")
 			if !ok || !(strings.HasPrefix(metadata, "100644 blob ") || strings.HasPrefix(metadata, "100755 blob ")) {
@@ -184,7 +193,7 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 			add(name, "current changes", 500)
 		case mentionedPath(q.Previous, name) || mentionedPath(q.Previous, base):
 			add(name, "previous request path", 400)
-		case q.Architecture && slices.Contains([]string{"readme.md", "agents.md", "architecture.md", "go.mod", "package.json", "cargo.toml"}, strings.ToLower(base)):
+		case q.Architecture && projectDocument(base):
 			add(name, "project structure", 200)
 		default:
 			for _, term := range current {
@@ -200,14 +209,14 @@ func SelectContext(ctx context.Context, dir string, q ContextQuery) (ContextSele
 		terms []string
 		prior bool
 	}{{current, false}, {previous, true}} {
-		for _, name := range contextGrep(searchCtx, dir, q.Revision, search.terms, false) {
+		for _, name := range contextMatches(searchCtx, root, dir, q, names, search.terms, false) {
 			if search.prior {
 				add(name, "previous request reference", 100)
 			} else {
 				add(name, "symbol reference", 300)
 			}
 		}
-		for _, name := range contextGrep(searchCtx, dir, q.Revision, search.terms, true) {
+		for _, name := range contextMatches(searchCtx, root, dir, q, names, search.terms, true) {
 			if search.prior {
 				add(name, "previous request declaration", 450)
 			} else {
@@ -357,4 +366,41 @@ func contextExcerpt(source string, current, previous []string, budget int) strin
 		result.WriteString(Limit(label+Clean(strings.Join(lines[start:end], "\n")), remaining))
 	}
 	return result.String()
+}
+
+func projectDocument(base string) bool {
+	base = strings.ToLower(base)
+	return slices.Contains([]string{"readme.md", "agents.md", "architecture.md", "go.mod", "package.json", "cargo.toml"}, base) ||
+		strings.HasSuffix(base, ".md") && (strings.Contains(base, "roadmap") || strings.Contains(base, "progress") || strings.Contains(base, "context"))
+}
+
+func contextMatches(ctx context.Context, root *os.Root, dir string, q ContextQuery, names, terms []string, declarations bool) []string {
+	if !q.Directory {
+		return contextGrep(ctx, dir, q.Revision, terms, declarations)
+	}
+	if len(terms) == 0 {
+		return nil
+	}
+	pattern := regexp.MustCompile("(?i)\\b(" + strings.Join(terms, "|") + ")\\b")
+	if declarations {
+		pattern = regexp.MustCompile("(?m)" + declarationPattern(terms))
+	}
+	var matches []string
+	for _, name := range names {
+		if ctx.Err() != nil {
+			break
+		}
+		if !contextPath(name) || !regularContextFile(root, name) {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if err != nil || info.Size() > 256<<10 {
+			continue
+		}
+		data, err := root.ReadFile(name)
+		if err == nil && IsText(string(data)) && pattern.Match(data) {
+			matches = append(matches, name)
+		}
+	}
+	return matches
 }

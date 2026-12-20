@@ -26,7 +26,7 @@ func routeCommand(policy func() string, state stateCommand) *cobra.Command {
 				"escalation": "explicit resume --native-escalate; requires remaining shared budget and available quota",
 			})
 		}}
-	explain.Flags().StringVar(&repo, "repo", ".", "target Git repository")
+	explain.Flags().StringVar(&repo, "repo", ".", "target project directory")
 	explain.Flags().StringVar(&mode, "mode", "", "optional explicit execution mode")
 	route.AddCommand(explain)
 	route.AddCommand(&cobra.Command{Use: "evidence <task-id>", Short: "Inspect comparable first-pass model observations for a saved task", Args: cobra.ExactArgs(1),

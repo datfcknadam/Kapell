@@ -121,6 +121,9 @@ func Locate(ctx context.Context, path string) (string, string, error) {
 }
 
 func Prepare(ctx context.Context, repo, revision, path string) error {
+	if revision == DirectoryRevision {
+		return prepareDirectory(ctx, repo, repo, path)
+	}
 	if info, err := os.Lstat(path); err == nil {
 		dir, head, err := Locate(ctx, path)
 		if err != nil || !info.IsDir() || head != revision {
@@ -173,6 +176,9 @@ type Snapshot struct {
 }
 
 func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot, error) {
+	if revision == DirectoryRevision {
+		return directoryChanges(ctx, dir, sendDiff)
+	}
 	snap := Snapshot{Digests: map[string]string{}}
 	changed, err := Git(ctx, dir, "diff", "--name-only", "--no-renames", "-z", revision, "--")
 	if err != nil {

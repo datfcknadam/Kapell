@@ -105,7 +105,7 @@ func command() *cobra.Command {
 			fmt.Fprintln(cmd.ErrOrStderr(), "Task "+task.ID)
 			return runTask(cmd, e, task.ID, workflow.Options{})
 		})}
-	run.Flags().StringVar(&repo, "repo", ".", "target Git repository")
+	run.Flags().StringVar(&repo, "repo", ".", "target project directory")
 	run.Flags().StringVar(&runMode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
 	root.AddCommand(run)
 	root.AddCommand(autoCommand(state, policy), routeCommand(policy, state), statsCommand(state))

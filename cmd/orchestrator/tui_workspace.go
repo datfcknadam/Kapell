@@ -20,6 +20,9 @@ func shortRevision(revision string) string {
 }
 
 func (w projectWorktree) label() string {
+	if w.revision == workspace.DirectoryRevision {
+		return "Local directory"
+	}
 	branch := w.branch
 	if branch == "" {
 		branch = "detached"
@@ -57,6 +60,14 @@ func parseProjectWorktrees(output, current string) []projectWorktree {
 func (m *conversation) refreshWorkspaces() {
 	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
 	defer cancel()
+	root, revision, err := workspace.LocateProject(ctx, m.project)
+	if err == nil && revision == workspace.DirectoryRevision {
+		m.workspaces = []projectWorktree{{path: root, revision: revision}}
+		m.workspaceChoice = 0
+		m.workspaceError = ""
+		m.inspectSelectedWorkspace()
+		return
+	}
 	out, err := workspace.Git(ctx, m.project, "worktree", "list", "--porcelain", "-z")
 	m.workspaceError = ""
 	if err != nil {
@@ -83,6 +94,10 @@ func (m *conversation) inspectSelectedWorkspace() {
 	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
 	defer cancel()
 	w := m.workspaces[m.workspaceChoice]
+	if w.revision == workspace.DirectoryRevision {
+		m.workspaceStatus = "Project without Git. New tasks use an isolated copy of the current directory."
+		return
+	}
 	out, err := workspace.Git(ctx, w.path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
 	switch {
 	case err != nil:
@@ -96,7 +111,7 @@ func (m *conversation) inspectSelectedWorkspace() {
 
 func (m *conversation) workspaceContent() string {
 	var b strings.Builder
-	fmt.Fprintln(&b, m.theme.heading.Render("Source Git worktree"))
+	fmt.Fprintln(&b, m.theme.heading.Render("Source project"))
 	fmt.Fprintln(&b, "Current: "+safeText(m.project))
 	if len(m.workspaces) == 0 {
 		fmt.Fprintln(&b, "No available source branches. "+safeText(m.workspaceError))
@@ -109,7 +124,7 @@ func (m *conversation) workspaceContent() string {
 	if m.task.Worktree != "" {
 		fmt.Fprintln(&b, "Task base: "+safeText(m.task.Revision))
 		fmt.Fprintln(&b, "Task worktree: "+safeText(m.task.Worktree))
-		fmt.Fprintln(&b, "Use /new to start from the selected source HEAD.")
+		fmt.Fprintln(&b, "Use /new to start from the selected source.")
 	}
 	fmt.Fprintln(&b)
 	start := max(0, m.workspaceChoice-2)
@@ -146,7 +161,7 @@ func (m *conversation) workspaceKey(key string) tea.Cmd {
 			return nil
 		}
 		w := m.workspaces[m.workspaceChoice]
-		root, revision, err := workspace.Locate(m.ctx, w.path)
+		root, revision, err := workspace.LocateProject(m.ctx, w.path)
 		if err != nil {
 			m.notice = friendly(err.Error())
 			return nil

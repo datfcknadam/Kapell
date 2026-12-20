@@ -44,15 +44,16 @@ func classificationContext(ctx context.Context, project, objective string, previ
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	root, revision, err := workspace.Locate(probe, project)
+	root, revision, err := workspace.LocateProject(probe, project)
 	if err != nil {
 		return input
 	}
-	if previous != nil && previous.Worktree != "" {
+	directory := revision == workspace.DirectoryRevision
+	if directory || previous != nil && previous.Worktree != "" {
 		revision = ""
 	}
 	selection, err := workspace.SelectContext(probe, root, workspace.ContextQuery{
-		Objective: objective, Previous: input.Previous, Revision: revision, MaxFiles: 4,
+		Objective: objective, Previous: input.Previous, Revision: revision, Directory: directory, MaxFiles: 4,
 	})
 	if err != nil {
 		return input
@@ -69,6 +70,14 @@ func classificationContext(ctx context.Context, project, objective string, previ
 
 func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models ModelOverride, objective, taskID, project string, previous *domain.Task, started time.Time) (kind string, complexity int, record *domain.Classification, err error) {
 	kind, complexity = localIntent(objective)
+	if previous != nil && kind == "text" {
+		switch strings.ToLower(strings.TrimSpace(objective)) {
+		case "продолжи", "продолжай", "continue", "resume":
+			if last := currentTurn(previous); last != nil && (last.Mode == domain.ExecutionDirect || last.Mode == domain.ExecutionDeep || last.Mode == domain.ExecutionNative) {
+				kind = "code_editing"
+			}
+		}
+	}
 	settings := cfg.Routing.Classifier.WithDefaults()
 	if settings.Mode == "" || settings.Mode == "off" {
 		return

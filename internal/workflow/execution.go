@@ -80,6 +80,9 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		return turn, complexity, executionSteps(turn.Mode, turn.Kind, false, models), nil
 	}
 	if turn.Mode == domain.ExecutionNative {
+		if revision == workspace.DirectoryRevision {
+			return turn, 0, nil, fmt.Errorf("native mode requires Git; directory projects support direct or deep mode")
+		}
 		if cfg.Native.Enabled != nil && !*cfg.Native.Enabled {
 			return turn, 0, nil, fmt.Errorf("native mode is disabled by configuration")
 		}
@@ -108,7 +111,7 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		if len(cfg.Checks) == 0 {
 			return turn, 0, nil, fmt.Errorf("code changes require configured local checks")
 		}
-		if revision != "" {
+		if revision != "" && revision != workspace.DirectoryRevision {
 			files, err := requestedFiles(ctx, repo, revision, objective)
 			if err != nil {
 				return turn, 0, nil, err

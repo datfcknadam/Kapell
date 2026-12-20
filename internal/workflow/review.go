@@ -78,7 +78,12 @@ func (e Engine) Undo(ctx context.Context, id, reviewedFingerprint string) error 
 		return errors.New("inspect the finished worktree before undo")
 	}
 	restored := filepath.Join(e.Dir, "worktrees", t.ID+"-undo-"+uuid()[:8])
-	if err := workspace.Prepare(ctx, t.Repo, t.Revision, restored); err != nil {
+	if t.Revision == workspace.DirectoryRevision {
+		err = workspace.RestoreDirectory(ctx, t.Worktree, restored)
+	} else {
+		err = workspace.Prepare(ctx, t.Repo, t.Revision, restored)
+	}
+	if err != nil {
 		return err
 	}
 	clean, err := workspace.Changes(ctx, restored, t.Revision, false)

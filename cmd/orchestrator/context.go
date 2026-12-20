@@ -16,16 +16,20 @@ func contextCommand(policy func() string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dir, revision, err := workspace.Locate(cmd.Context(), repo)
+			dir, revision, err := workspace.LocateProject(cmd.Context(), repo)
 			if err != nil {
 				return err
 			}
-			snap, err := workspace.Changes(cmd.Context(), dir, revision, false)
-			if err != nil {
-				return err
+			var snap workspace.Snapshot
+			directory := revision == workspace.DirectoryRevision
+			if !directory {
+				snap, err = workspace.Changes(cmd.Context(), dir, revision, false)
+				if err != nil {
+					return err
+				}
 			}
 			kind, _ := router.Intent(args[0])
-			query := workspace.ContextQuery{Objective: args[0], Previous: previous, Architecture: kind == "architecture", Bytes: cfg.ContextBytes / 4, MaxFiles: 12}
+			query := workspace.ContextQuery{Objective: args[0], Previous: previous, Architecture: kind == "architecture" || directory, Directory: directory, Bytes: cfg.ContextBytes / 4, MaxFiles: 12}
 			if changes {
 				query.Changed = snap.Files
 			}
@@ -38,7 +42,7 @@ func contextCommand(policy func() string) *cobra.Command {
 			}
 			return printJSON(cmd.OutOrStdout(), map[string]any{"worktree": dir, "revision": revision, "fingerprint": snap.Fingerprint, "snippet_budget_bytes": query.Bytes, "context": selection})
 		}}
-	explain.Flags().StringVar(&repo, "repo", ".", "target Git worktree")
+	explain.Flags().StringVar(&repo, "repo", ".", "target project directory")
 	explain.Flags().StringVar(&previous, "previous", "", "previous request used for follow-up context")
 	explain.Flags().BoolVar(&changes, "changes", false, "prioritize changed files for editing or review")
 	explain.Flags().BoolVar(&snippets, "snippets", false, "include selected source excerpts")

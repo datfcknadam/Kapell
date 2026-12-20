@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"kapell/internal/domain"
-	"kapell/internal/router"
 	"kapell/internal/workspace"
 )
 
@@ -69,13 +68,9 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	mode, _ := executionHint(objective, kind, complexity)
 	var root, revision string
 	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || (mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) || repositoryRead(kind)) {
-		root, revision, err = workspace.Locate(ctx, repo)
+		root, revision, err = workspace.LocateProject(ctx, repo)
 		if err != nil {
-			if ctx.Err() != nil || record == nil || kind != repositorySearchKind {
-				return domain.Task{}, err
-			}
-			kind, complexity = router.Intent(objective)
-			record.Reason = "repository_unavailable"
+			return domain.Task{}, err
 		}
 	}
 	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, complexity)
@@ -201,16 +196,9 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	}
 	root, revision := t.Repo, t.Revision
 	if kind != domain.KindLargestFile && (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
-		root, revision, err = workspace.Locate(ctx, t.RepoHint)
+		root, revision, err = workspace.LocateProject(ctx, t.RepoHint)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if record == nil || kind != repositorySearchKind {
-				return err
-			}
-			kind, score = router.Intent(objective)
-			record.Reason = "repository_unavailable"
+			return err
 		}
 	}
 	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, score)

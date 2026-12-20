@@ -53,7 +53,7 @@ func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 	c.Flags().BoolVar(&models.SinglePass, "single-pass", false, "one Native model response followed by local validation")
 	c.Flags().BoolVar(&prepare, "prepare", false, "save the plan without calling a provider")
 	c.Flags().StringVar(&mode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
-	c.Flags().StringVar(&repo, "repo", ".", "target Git repository")
+	c.Flags().StringVar(&repo, "repo", ".", "target project directory")
 	c.Flags().StringVar(&follow, "continue", "", "append a turn to a completed automatic task")
 	c.Flags().StringVar(&models.ChatGPT, "chatgpt-model", "", "override the ChatGPT catalog model")
 	c.Flags().StringVar(&models.Codex, "codex-model", "", "override the Codex catalog model")

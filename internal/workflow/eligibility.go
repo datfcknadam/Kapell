@@ -105,9 +105,9 @@ func ExplainRoute(ctx context.Context, repo, objective string, cfg domain.Config
 	kind, score := localIntent(objective)
 	hint, _ := executionHint(objective, kind, score)
 	var root, revision string
-	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || hint != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) {
+	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || hint != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast || repositoryRead(kind)) {
 		var err error
-		root, revision, err = workspace.Locate(ctx, repo)
+		root, revision, err = workspace.LocateProject(ctx, repo)
 		if err != nil {
 			return domain.Turn{}, err
 		}
@@ -124,7 +124,7 @@ func ExplainRoute(ctx context.Context, repo, objective string, cfg domain.Config
 	if err != nil {
 		return turn, err
 	}
-	if turn.Eligibility == nil && root != "" && (turn.Mode == domain.ExecutionNative || turn.Mode == domain.ExecutionDirect) {
+	if turn.Eligibility == nil && root != "" && revision != workspace.DirectoryRevision && (turn.Mode == domain.ExecutionNative || turn.Mode == domain.ExecutionDirect) {
 		paths, err := requestedFiles(ctx, root, revision, objective)
 		if err != nil {
 			return turn, err

@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.8-rc"
+var version = "R23.9-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -41,8 +41,8 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if root, gitErr := workspace.Git(ctx, project, "rev-parse", "--show-toplevel"); gitErr == nil {
-				project = strings.TrimSpace(root)
+			if root, _, projectErr := workspace.LocateProject(ctx, project); projectErr == nil {
+				project = root
 			}
 			m := newConversation(ctx, e, project)
 			m.policy = policy()
@@ -100,7 +100,7 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 			}
 			return err
 		})}
-	c.Flags().StringVar(&repo, "repo", ".", "target Git repository")
+	c.Flags().StringVar(&repo, "repo", ".", "target project directory")
 	c.Flags().DurationVar(&quietAfter, "quiet-after", 30*time.Second, "show inactivity after this interval")
 	c.Flags().IntVar(&quotaWarning, "quota-warning", 50, "warn below this remaining percentage")
 	c.Flags().IntVar(&quotaLow, "quota-low", 20, "show low below this remaining percentage")
