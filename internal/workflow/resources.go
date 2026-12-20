@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"kapell/internal/domain"
@@ -22,6 +23,111 @@ func executionContext(ctx context.Context, b domain.ResourceBudget, started time
 		return context.WithDeadlineCause(ctx, started.Add(time.Duration(b.MaxSeconds)*time.Second), errTaskTimeBudget)
 	}
 	return context.WithCancel(ctx)
+}
+
+// ExecutionElapsed measures cumulative execution time. BudgetStarted is the
+// effective start after excluding time spent between executions.
+func ExecutionElapsed(t *domain.Task, now time.Time) time.Duration {
+	if !t.BudgetStarted.IsZero() {
+		if !t.BudgetPaused.IsZero() {
+			now = t.BudgetPaused
+		}
+		return max(0, now.Sub(t.BudgetStarted))
+	}
+	return legacyExecutionElapsed(t, now)
+}
+
+// Earlier tasks recorded wall time across completed conversation turns.
+// Recover known idle intervals from the persisted workflow boundary events.
+func legacyExecutionElapsed(t *domain.Task, now time.Time) time.Duration {
+	if t.ExecutionStarted.IsZero() {
+		return 0
+	}
+	if !t.FinishedAt.IsZero() {
+		now = t.FinishedAt
+	} else if t.Terminal() {
+		now = t.ExecutionStarted
+		for _, a := range t.Attempts {
+			end := a.Started.Add(time.Duration(a.DurationMS) * time.Millisecond)
+			if end.After(now) {
+				now = end
+			}
+		}
+		for _, ev := range t.Events {
+			if ev.At.After(now) {
+				now = ev.At
+			}
+		}
+	} else if strings.HasPrefix(t.State, "waiting_for_") && t.Message != "" {
+		for i := len(t.Events) - 1; i >= 0; i-- {
+			if t.Events[i].Message == t.Message {
+				now = t.Events[i].At
+				break
+			}
+		}
+	}
+	elapsed := now.Sub(t.ExecutionStarted)
+	var finished, currentStarted time.Time
+	turn := 0
+	for _, ev := range t.Events {
+		if ev.At.After(now) {
+			break
+		}
+		if strings.HasPrefix(ev.Message, "automatic workflow:") {
+			currentStarted = ev.At
+			if !finished.IsZero() && turn < len(t.Turns) {
+				var classified time.Duration
+				if c := t.Turns[turn].Classification; c != nil && c.Requested {
+					classified = time.Duration(c.LatencyMS) * time.Millisecond
+				}
+				elapsed -= max(0, ev.At.Sub(finished)-classified)
+				finished = time.Time{}
+			}
+			turn++
+		} else if ev.Message == "workflow completed" {
+			finished = ev.At
+		}
+	}
+	// A legacy turn stopped at the budget gate without an execution attempt.
+	// Subsequent identical budget-gate events only record idle retries.
+	if t.Automatic && len(t.Turns) > 1 && t.State == "waiting_for_budget" && t.Message == errTaskTimeBudget.Error() && !currentStarted.IsZero() {
+		hasWork := false
+		for _, a := range t.Attempts {
+			if a.Step >= turnStart(t) {
+				hasWork = true
+				break
+			}
+		}
+		for step := range t.Results {
+			if step >= turnStart(t) {
+				hasWork = true
+				break
+			}
+		}
+		if !hasWork {
+			for _, ev := range t.Events {
+				if !ev.At.Before(currentStarted) && ev.Message == t.Message {
+					elapsed -= max(0, now.Sub(ev.At))
+					break
+				}
+			}
+		}
+	}
+	return max(0, elapsed)
+}
+
+func startTimeBudget(t *domain.Task, now time.Time) {
+	elapsed := ExecutionElapsed(t, now)
+	t.BudgetStarted, t.BudgetPaused = now.Add(-elapsed), time.Time{}
+	if t.ExecutionStarted.IsZero() {
+		t.ExecutionStarted = now
+	}
+}
+
+func pauseTimeBudget(t *domain.Task, now time.Time) {
+	if !t.BudgetStarted.IsZero() && t.BudgetPaused.IsZero() {
+		t.BudgetPaused = now
+	}
 }
 
 func resourceGate(t *domain.Task, step domain.Step) string {

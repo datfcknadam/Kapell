@@ -85,13 +85,11 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 			return t, err
 		}
 		t.Turns = []domain.Turn{turn}
-		if record != nil && record.Requested {
-			t.ExecutionStarted = started
-		}
 		if turn.Mode == domain.ExecutionNative {
 			t.Native = &domain.NativeState{SinglePass: models.SinglePass, ModelPinned: models.ChatGPT != "" || models.Codex != ""}
 		}
 		t.RepoHint = t.Repo
+		t.ExecutionStarted = started
 		return e.createAuto(t, turn.Kind, complexity)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -107,13 +105,14 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	t := domain.Task{ID: id, RepoHint: repo, Config: cfg, State: "pending", Created: time.Now(),
 		Results: map[int]domain.Result{}, Handoff: domain.Handoff{TaskID: id, Objective: objective}}
 	t.Turns = []domain.Turn{turn}
-	if record != nil && record.Requested {
-		t.ExecutionStarted = started
-	}
+	t.ExecutionStarted = started
 	return e.createAuto(t, turn.Kind, complexity)
 }
 
 func (e Engine) createAuto(t domain.Task, kind string, complexity int) (domain.Task, error) {
+	if !t.ExecutionStarted.IsZero() {
+		t.BudgetStarted, t.BudgetPaused = t.ExecutionStarted, time.Now()
+	}
 	t.Automatic, t.Kind, t.Complexity = true, kind, complexity
 	if len(t.Turns) == 0 {
 		t.Turns = []domain.Turn{{Objective: t.Handoff.Objective, Kind: kind}}
@@ -192,10 +191,8 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if err := cfg.Execution.Validate(); err != nil {
 		return err
 	}
-	started := t.ExecutionStarted
-	if started.IsZero() {
-		started = time.Now()
-	}
+	now := time.Now()
+	started := now.Add(-ExecutionElapsed(t, now))
 	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, project, t, started)
 	if err != nil {
 		return err
@@ -241,9 +238,6 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	}
 	if request != objective {
 		e.log(t, "resumed project objective after clarification")
-	}
-	if record != nil && record.Requested {
-		t.ExecutionStarted = started
 	}
 	turn.Start = len(t.Config.Workflow)
 	if previous := currentTurn(t); previous != nil {

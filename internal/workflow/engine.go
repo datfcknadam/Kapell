@@ -106,7 +106,7 @@ func (e Engine) log(t *domain.Task, msg string) {
 
 var ErrUserCancelled = errors.New("task cancellation requested")
 
-func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, error) {
+func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.Task, runErr error) {
 	e.catalogs = make(map[string][]domain.Model)
 	t, err := e.Store.Get(id)
 	if err != nil || (t.Terminal() && opt.FollowUp == "") {
@@ -147,18 +147,35 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		t.Config.Resources = t.Config.Resources.With(*opt.Resources)
 		e.log(&t, "updated task resources")
 	}
+	startTimeBudget(&t, time.Now())
+	// All normal exits pause in finish. Preserve the clock on error exits as
+	// well, without publishing any uncommitted workflow changes.
+	defer func() {
+		if !t.BudgetPaused.IsZero() {
+			return
+		}
+		pauseTimeBudget(&t, time.Now())
+		persisted, err := e.Store.Get(id)
+		if err == nil {
+			persisted.ExecutionStarted, persisted.BudgetStarted, persisted.BudgetPaused = t.ExecutionStarted, t.BudgetStarted, t.BudgetPaused
+			err = e.Store.Save(&persisted, owner)
+			if err == nil {
+				result = persisted
+			}
+		}
+		if err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+	}()
 	if opt.FollowUp != "" {
 		if err := e.appendTurn(ctx, &t, opt.FollowUp, opt.Models, opt.FollowUpChecks); err != nil {
 			return t, err
 		}
 	}
-	if t.ExecutionStarted.IsZero() {
-		t.ExecutionStarted = time.Now()
-	}
 	if err := save(); err != nil {
 		return t, err
 	}
-	execCtx, stopExecution := executionContext(ctx, t.Config.Resources, t.ExecutionStarted)
+	execCtx, stopExecution := executionContext(ctx, t.Config.Resources, t.BudgetStarted)
 	defer stopExecution()
 	runCtx, cancel := context.WithCancel(execCtx)
 	defer cancel()
@@ -222,6 +239,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		if message != "" {
 			t.Events = append(t.Events, domain.Event{At: time.Now(), Message: message})
 		}
+		pauseTimeBudget(&t, time.Now())
 		endSave := benchtrace.Start("save_state")
 		err := e.Store.Finish(&t, owner)
 		endSave()

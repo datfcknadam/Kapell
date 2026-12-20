@@ -175,7 +175,7 @@ func aggregateStats(tasks []domain.Task) map[string]any {
 		}
 		var duration *int64
 		if !t.ExecutionStarted.IsZero() && t.FinishedAt.After(t.ExecutionStarted) {
-			value := t.FinishedAt.Sub(t.ExecutionStarted).Milliseconds()
+			value := workflow.ExecutionElapsed(&t, t.FinishedAt).Milliseconds()
 			duration = &value
 		}
 		measured := map[string]*int64{}

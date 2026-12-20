@@ -154,11 +154,7 @@ func (m *conversation) budgetBar() string {
 	}
 	text := "Calls left " + left
 	if maxSeconds := m.task.Config.Resources.MaxSeconds; maxSeconds > 0 && !m.task.ExecutionStarted.IsZero() {
-		end := time.Now()
-		if m.task.Terminal() {
-			end = taskEndedAt(m.task)
-		}
-		remaining := max(0, time.Duration(maxSeconds)*time.Second-end.Sub(m.task.ExecutionStarted))
+		remaining := max(0, time.Duration(maxSeconds)*time.Second-workflow.ExecutionElapsed(&m.task, time.Now()))
 		text += " · Time left " + remaining.Truncate(time.Second).String()
 	}
 	return text
@@ -271,14 +267,7 @@ func (m *conversation) usage() string {
 	fmt.Fprintln(&b, "\nTask budget")
 	budget := m.task.Config.Resources
 	if budget.MaxSeconds > 0 {
-		left := time.Duration(budget.MaxSeconds) * time.Second
-		if !m.task.ExecutionStarted.IsZero() {
-			now := time.Now()
-			if m.task.Terminal() {
-				now = taskEndedAt(m.task)
-			}
-			left = max(0, left-now.Sub(m.task.ExecutionStarted))
-		}
+		left := max(0, time.Duration(budget.MaxSeconds)*time.Second-workflow.ExecutionElapsed(&m.task, time.Now()))
 		fmt.Fprintf(&b, "Time %s remaining of %ds\n", left.Round(time.Second), budget.MaxSeconds)
 	} else {
 		fmt.Fprintln(&b, "Time N/A")

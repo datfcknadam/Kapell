@@ -309,7 +309,7 @@ func summary(t domain.Task) map[string]any {
 	}
 	report["kind"], report["changed_files"] = t.Kind, t.ChangedFileCount
 	if !t.FinishedAt.IsZero() && !t.ExecutionStarted.IsZero() {
-		report["elapsed_ms"] = t.FinishedAt.Sub(t.ExecutionStarted).Milliseconds()
+		report["elapsed_ms"] = workflow.ExecutionElapsed(&t, t.FinishedAt).Milliseconds()
 	}
 	if len(t.Decisions) > 0 {
 		report["decisions"] = t.Decisions

@@ -61,7 +61,7 @@ type settingsForm struct {
 func resourceFields(b domain.ResourceBudget, task bool) []settingField {
 	seconds, turns := "0 uses the default (900 seconds)", "0 uses the default (6 turns)"
 	if task {
-		seconds, turns = "Total time since task started; 0 uses the 600s stage limit", "0 allows unlimited provider turns"
+		seconds, turns = "Cumulative active execution time; 0 uses the 600s stage limit", "0 allows unlimited provider turns"
 	}
 	repairs := ""
 	if b.MaxRepairs != nil {

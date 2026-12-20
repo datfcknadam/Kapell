@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"kapell/internal/domain"
+	"kapell/internal/workflow"
 	"kapell/internal/workspace"
 )
 
@@ -196,24 +197,9 @@ func (m *conversation) completionSummary() string {
 	}
 	fmt.Fprintln(&b, m.theme.heading.Render("Resources"))
 	if !t.ExecutionStarted.IsZero() {
-		end := taskEndedAt(t)
-		fmt.Fprintln(&b, "  Duration "+end.Sub(t.ExecutionStarted).Truncate(time.Second).String())
+		fmt.Fprintln(&b, "  Duration "+workflow.ExecutionElapsed(&t, time.Now()).Truncate(time.Second).String())
 	}
 	fmt.Fprintln(&b, "  "+m.tokenBar())
 	fmt.Fprintln(&b, m.theme.muted.Render("/diff · /checks · /usage · /new"))
 	return b.String()
-}
-
-func taskEndedAt(t domain.Task) time.Time {
-	if !t.FinishedAt.IsZero() {
-		return t.FinishedAt
-	}
-	end := t.ExecutionStarted
-	for _, a := range t.Attempts {
-		end = maxTime(end, a.Started.Add(time.Duration(a.DurationMS)*time.Millisecond))
-	}
-	for _, event := range t.Events {
-		end = maxTime(end, event.At)
-	}
-	return end
 }

@@ -294,6 +294,8 @@ type Task struct {
 	FinishedAt       time.Time        `json:"finished_at,omitzero"`
 	Decisions        []ReviewDecision `json:"decisions,omitempty"`
 	ExecutionStarted time.Time        `json:"execution_started_at,omitzero"`
+	BudgetStarted    time.Time        `json:"budget_started_at,omitzero"`
+	BudgetPaused     time.Time        `json:"budget_paused_at,omitzero"`
 	Escalations      []Escalation     `json:"escalations,omitempty"`
 	Automatic        bool             `json:"automatic,omitempty"`
 	RepoHint         string           `json:"repo_hint,omitempty"`
