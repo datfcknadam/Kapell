@@ -40,6 +40,7 @@ type Engine struct {
 type Options struct {
 	NativeEscalate    bool
 	FollowUp          string
+	FollowUpChecks    *[][]string
 	Models            ModelOverride
 	Budget            int64
 	Resources         *domain.ResourceBudget
@@ -147,7 +148,7 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (domain.Task, e
 		e.log(&t, "updated task resources")
 	}
 	if opt.FollowUp != "" {
-		if err := e.appendTurn(ctx, &t, opt.FollowUp, opt.Models); err != nil {
+		if err := e.appendTurn(ctx, &t, opt.FollowUp, opt.Models, opt.FollowUpChecks); err != nil {
 			return t, err
 		}
 	}
@@ -663,6 +664,8 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 		var wg sync.WaitGroup
 		for _, job := range jobs {
 			interactiveApproval := len(jobs) == 1 && t.Attempts[job.Attempt].ApprovalPolicy == "on-request"
+			recordChecks := automaticProjectChecks(t) && job.Request.Write && t.Config.Providers[t.Attempts[job.Attempt].Provider].Kind == "codex"
+			dir, revision := t.Worktree, t.Revision
 			wg.Go(func() {
 				callCtx, stop := context.WithTimeout(batchCtx, job.Timeout)
 				defer stop()
@@ -683,6 +686,13 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 					}
 				}
 				execution, err := job.Runtime.Execute(callCtx, domain.ExecutionRequest{Provider: job.Request}, func(ev domain.ProviderEvent) {
+					if recordChecks && ev.Command != nil {
+						command := *ev.Command
+						if snap, err := workspace.Changes(callCtx, dir, revision, false); err == nil {
+							command.Fingerprint = snap.Fingerprint
+						}
+						ev.Command = &command
+					}
 					select {
 					case updates <- stageUpdate{Job: job, Event: &ev}:
 					case <-batchCtx.Done():
@@ -747,6 +757,10 @@ func (e Engine) group(ctx context.Context, t *domain.Task, start, end int, regis
 					continue
 				}
 				ev := update.Event
+				if ev.Command != nil && ev.Command.Fingerprint != "" {
+					a.Commands = append(a.Commands, *ev.Command)
+					a.Commands = a.Commands[max(0, len(a.Commands)-32):]
+				}
 				a.LastProviderEvent = time.Now()
 				if ev.Kind != "usage.updated" {
 					a.Activity = ev
@@ -881,10 +895,10 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 			return domain.Result{Text: err.Error(), CheckFailure: "unavailable"}
 		}
 	}
-	r := domain.Result{Passed: t.SelfHosting || len(t.Config.Checks) > 0}
+	r := domain.Result{Passed: t.SelfHosting || len(t.Config.Checks) > 0 || automaticProjectChecks(t)}
 	turn := currentTurn(t)
 	directory := t.Revision == workspace.DirectoryRevision
-	normalize := !directory && t.Config.Routing.NormalizeGo && (turn == nil || turn.Mode != domain.ExecutionLocal)
+	normalize := !directory && !automaticProjectChecks(t) && t.Config.Routing.NormalizeGo && (turn == nil || turn.Mode != domain.ExecutionLocal)
 	before, err := workspace.Changes(ctx, t.Worktree, t.Revision, normalize)
 	if err != nil {
 		return domain.Result{Text: "Could not inspect changes before validation: " + err.Error(), CheckFailure: "unavailable"}
@@ -900,7 +914,7 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 		before.Fingerprint = r.Normalization.Fingerprint
 	}
 	var diffErr error
-	if directory || r.Normalization != nil {
+	if directory || r.Normalization != nil || automaticProjectChecks(t) {
 		diffErr = workspace.CheckDiff(ctx, t.Worktree, t.Revision)
 	} else {
 		_, diffErr = workspace.Git(ctx, t.Worktree, "diff", "--check", "--no-ext-diff", t.Revision, "--")
@@ -940,7 +954,15 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 		r.CheckFailure = "unavailable"
 	}
 	r.Fingerprint = after.Fingerprint
-	if !t.SelfHosting && len(t.Config.Checks) == 0 {
+	if automaticProjectChecks(t) {
+		project := projectCheckResult(t, after.Fingerprint)
+		r.Passed = r.Passed && project.Passed
+		r.ProjectChecks = project.ProjectChecks
+		r.Text = workspace.Limit(r.Text+project.Text, 16384)
+		if r.CheckFailure == "" {
+			r.CheckFailure = project.CheckFailure
+		}
+	} else if !t.SelfHosting && len(t.Config.Checks) == 0 {
 		r.Text = "No local checks configured."
 		r.CheckFailure = "unavailable"
 	}
@@ -1587,6 +1609,9 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 		prefix += "Return a concise implementation plan. Do not edit files. "
 	case "implementer", "fixer":
 		prefix += "Make the necessary edits in the worktree. Do not push, deploy or remove unrelated files. Return a concise summary. "
+		if automaticProjectChecks(t) {
+			prefix += projectChecksInstruction
+		}
 	}
 	budget := t.Config.ContextBytes
 	for {

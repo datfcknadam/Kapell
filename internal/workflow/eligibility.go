@@ -124,7 +124,7 @@ func ExplainRoute(ctx context.Context, repo, objective string, cfg domain.Config
 	if err != nil {
 		return turn, err
 	}
-	if turn.Eligibility == nil && root != "" && revision != workspace.DirectoryRevision && (turn.Mode == domain.ExecutionNative || turn.Mode == domain.ExecutionDirect) {
+	if turn.Eligibility == nil && root != "" && revision != workspace.DirectoryRevision && len(cfg.Checks) > 0 && (turn.Mode == domain.ExecutionNative || turn.Mode == domain.ExecutionDirect) {
 		paths, err := requestedFiles(ctx, root, revision, objective)
 		if err != nil {
 			return turn, err

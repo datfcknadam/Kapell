@@ -98,9 +98,8 @@ func TestNativeFirstPlansFromPinnedSnapshot(t *testing.T) {
 	}
 	withoutChecks := cfg
 	withoutChecks.Checks = nil
-	if _, err := e.NewAuto(t.Context(), repo, "Fix Clamp in value.go.", withoutChecks, ModelOverride{}); err == nil ||
-		!strings.Contains(err.Error(), "code changes require configured local checks") {
-		t.Fatalf("native-first without checks: %v", err)
+	if task, err := e.NewAuto(t.Context(), repo, "Fix Clamp in value.go.", withoutChecks, ModelOverride{}); err != nil || currentTurn(&task).Mode != domain.ExecutionDirect || !task.Config.AutoProjectChecks {
+		t.Fatalf("native-first without checks: %+v %v", task.Turns, err)
 	}
 	dirty := filepath.Join(repo, "value.go")
 	if err := os.WriteFile(dirty, []byte("user work outside task"), 0600); err != nil {

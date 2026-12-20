@@ -139,6 +139,8 @@ func (a *adapter) codex(ctx context.Context, r domain.Request, emit func(domain.
 
 type codexItem struct {
 	ID, Type, Text, Phase, Command string
+	ExitCode                       *int `json:"exitCode"`
+	ExecExitCode                   *int `json:"exit_code"`
 	Changes                        []struct {
 		Path, Diff string
 		Kind       struct {
@@ -167,6 +169,13 @@ func codexActivity(kind, session string, item codexItem) domain.ProviderEvent {
 		}
 		if ev.Operation == "Shell command" && item.Command != "" {
 			ev.Operation += " · " + item.Command
+		}
+		code := item.ExitCode
+		if code == nil {
+			code = item.ExecExitCode
+		}
+		if kind == "item.completed" && code != nil && item.Command != "" {
+			ev.Command = &domain.CommandResult{Command: workspace.Limit(workspace.Clean(item.Command), 2048), ExitCode: *code}
 		}
 	case "reasoning":
 		if kind == "item.started" {

@@ -83,6 +83,9 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		if revision == workspace.DirectoryRevision {
 			return turn, 0, nil, fmt.Errorf("native mode requires Git; directory projects support direct or deep mode")
 		}
+		if len(cfg.Checks) == 0 {
+			return turn, 0, nil, fmt.Errorf("native mode requires configured checks; automatic project checks use Codex")
+		}
 		if cfg.Native.Enabled != nil && !*cfg.Native.Enabled {
 			return turn, 0, nil, fmt.Errorf("native mode is disabled by configuration")
 		}
@@ -108,9 +111,6 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		turn.WriteModel = model
 	}
 	if turn.Mode != domain.ExecutionFast {
-		if len(cfg.Checks) == 0 {
-			return turn, 0, nil, fmt.Errorf("code changes require configured local checks")
-		}
 		if revision != "" && revision != workspace.DirectoryRevision {
 			files, err := requestedFiles(ctx, repo, revision, objective)
 			if err != nil {
@@ -120,6 +120,8 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 				if hint == domain.ExecutionDeep || objectivelyDeep(review, files, objective) {
 					turn.Mode, turn.Reason = domain.ExecutionDeep, "cross-component or high-risk change needs deliberate review"
 					turn.ScopeCheck = false
+				} else if len(cfg.Checks) == 0 {
+					turn.Mode, turn.Reason = domain.ExecutionDirect, "project checks run by Codex"
 				} else {
 					eligibility := nativeEligibility(ctx, repo, revision, objective, cfg, files, models)
 					turn.Eligibility = &eligibility
@@ -145,7 +147,12 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 	if turn.Mode == domain.ExecutionDeep {
 		complexity = max(3, complexity)
 	}
-	steps := executionSteps(turn.Mode, kind, review, models)
+	stepKind := kind
+	if kind == "compilation" && len(cfg.Checks) == 0 {
+		// With project-discovered checks the implementer first discovers the build failure.
+		stepKind = "code_editing"
+	}
+	steps := executionSteps(turn.Mode, stepKind, review, models)
 	if turn.Mode == domain.ExecutionNative {
 		steps[0].Model = turn.WriteModel
 	}

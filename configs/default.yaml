@@ -37,5 +37,6 @@ providers:
 workflow:
   - role: analyst
     provider: auto
-# Supply the commands for the target repository before starting code changes.
+# Empty: the coding executor discovers and runs project checks in its sandbox.
+# Set explicit commands only when you want to prescribe local checks.
 checks: []

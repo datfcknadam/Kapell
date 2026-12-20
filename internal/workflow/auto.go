@@ -139,6 +139,7 @@ func autoPolicy(cfg domain.Config) (domain.Config, error) {
 	}
 	cfg.Providers = map[string]domain.ProviderConfig{"codex": codex, chatGPTPlan: plan}
 	cfg.AllowPaid, cfg.Budget = false, 0
+	cfg.AutoProjectChecks = len(cfg.Checks) == 0
 	return cfg, nil
 }
 
@@ -151,7 +152,7 @@ func autoSteps(objective string, models ModelOverride) (string, int, []domain.St
 	return kind, complexity, executionSteps(mode, kind, review, models)
 }
 
-func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride) error {
+func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride, checks *[][]string) error {
 	if !t.Automatic || t.State != "completed" {
 		return errors.New("continue a completed automatic task; resume an unfinished task first")
 	}
@@ -159,6 +160,10 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return err
 	}
 	cfg := t.Config
+	if t.Worktree == "" && checks != nil {
+		cfg.Checks = *checks
+	}
+	cfg.AutoProjectChecks = len(cfg.Checks) == 0
 	if models.SinglePass {
 		if models.Mode != "" && models.Mode != domain.ExecutionNative {
 			return errors.New("single-pass requires native mode")
@@ -233,6 +238,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		previous.Native = t.Native
 	}
 	t.Native, t.Config.Native = nextNative, cfg.Native
+	t.Config.Checks, t.Config.AutoProjectChecks = cfg.Checks, cfg.AutoProjectChecks
 	t.Turns = append(t.Turns, turn)
 	t.Config.Workflow = append(t.Config.Workflow, steps...)
 	t.Kind, t.Complexity = turn.Kind, complexity

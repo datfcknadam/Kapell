@@ -315,3 +315,22 @@ func TestCodexModelResponsesFromMatchingRollout(t *testing.T) {
 		t.Fatalf("unexpected model response observation: %v", actual)
 	}
 }
+
+func TestCodexCompletedCommandExitCode(t *testing.T) {
+	for _, fixture := range []string{
+		`{"type":"commandExecution","command":"make check","exitCode":0}`,
+		`{"type":"command_execution","command":"make check","exit_code":0}`,
+	} {
+		var item codexItem
+		if err := json.Unmarshal([]byte(fixture), &item); err != nil {
+			t.Fatal(err)
+		}
+		event := codexActivity("item.completed", "session", item)
+		if event.Command == nil || event.Command.Command != "make check" || event.Command.ExitCode != 0 {
+			t.Fatalf("missing completed command: %+v", event)
+		}
+		if event := codexActivity("item.started", "session", item); event.Command != nil {
+			t.Fatal("unfinished command reported as completed")
+		}
+	}
+}

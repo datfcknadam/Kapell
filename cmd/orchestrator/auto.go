@@ -34,7 +34,19 @@ func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 				if prepare {
 					return errors.New("--prepare requires a new task")
 				}
-				return runTask(cmd, e, follow, workflow.Options{FollowUp: args[0], Models: models})
+				opt := workflow.Options{FollowUp: args[0], Models: models}
+				previous, err := e.Store.Get(follow)
+				if err != nil {
+					return err
+				}
+				if previous.Worktree == "" && previous.State == "completed" {
+					cfg, err := readAutoConfig(policy(), cmd.Flags().Changed("config"))
+					if err != nil {
+						return err
+					}
+					opt.FollowUpChecks = &cfg.Checks
+				}
+				return runTask(cmd, e, follow, opt)
 			}
 			cfg, err := readAutoConfig(policy(), cmd.Flags().Changed("config"))
 			if err != nil {

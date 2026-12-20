@@ -50,19 +50,20 @@ type ProviderConfig struct {
 }
 
 type Config struct {
-	Native         *NativeConfig             `yaml:"native,omitempty" json:"native,omitempty"`
-	ApprovalPolicy string                    `yaml:"approval_policy,omitempty" json:"approval_policy,omitempty"`
-	Execution      ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
-	Resources      ResourceBudget            `yaml:"resources,omitempty" json:"resources,omitempty"`
-	Routing        RoutingPolicy             `yaml:"routing,omitempty" json:"routing,omitempty"`
-	Benchmarks     BenchmarkPolicy           `yaml:"benchmarks,omitempty" json:"benchmarks,omitempty"`
-	ReadOnlyKinds  []string                  `yaml:"read_only_kinds,omitempty"`
-	AllowPaid      bool                      `yaml:"allow_paid,omitempty"`
-	Budget         int64                     `yaml:"task_budget_microusd,omitempty"`
-	Providers      map[string]ProviderConfig `yaml:"providers"`
-	Workflow       []Step                    `yaml:"workflow"`
-	Checks         [][]string                `yaml:"checks"`
-	ContextBytes   int                       `yaml:"context_bytes"`
+	Native            *NativeConfig             `yaml:"native,omitempty" json:"native,omitempty"`
+	ApprovalPolicy    string                    `yaml:"approval_policy,omitempty" json:"approval_policy,omitempty"`
+	Execution         ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
+	Resources         ResourceBudget            `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Routing           RoutingPolicy             `yaml:"routing,omitempty" json:"routing,omitempty"`
+	Benchmarks        BenchmarkPolicy           `yaml:"benchmarks,omitempty" json:"benchmarks,omitempty"`
+	ReadOnlyKinds     []string                  `yaml:"read_only_kinds,omitempty"`
+	AllowPaid         bool                      `yaml:"allow_paid,omitempty"`
+	Budget            int64                     `yaml:"task_budget_microusd,omitempty"`
+	Providers         map[string]ProviderConfig `yaml:"providers"`
+	Workflow          []Step                    `yaml:"workflow"`
+	Checks            [][]string                `yaml:"checks"`
+	AutoProjectChecks bool                      `yaml:"-" json:"auto_project_checks,omitempty"`
+	ContextBytes      int                       `yaml:"context_bytes"`
 }
 
 func (c Config) Validate() error {
@@ -142,8 +143,8 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	if hasWrite && (!hasTest || len(c.Checks) == 0) {
-		return fmt.Errorf("writing workflows require a tester after the last write and configured checks")
+	if hasWrite && (!hasTest || len(c.Checks) == 0 && !c.AutoProjectChecks && c.Execution == "") {
+		return fmt.Errorf("writing workflows require a tester after the last write and configured checks or automatic project validation")
 	}
 	for _, check := range c.Checks {
 		if len(check) == 0 || strings.TrimSpace(check[0]) == "" {
@@ -217,6 +218,7 @@ type Attempt struct {
 	ToolCalls           int                 `json:"tool_calls,omitempty"`
 	ToolActive          bool                `json:"tool_active,omitempty"`
 	Context             *ContextUsage       `json:"context,omitempty"`
+	Commands            []CommandResult     `json:"commands,omitempty"`
 	RuntimeFiles        []string            `json:"runtime_files,omitempty"`
 	Validation          *bool               `json:"validation_passed,omitempty"`
 	Kind                string              `json:"kind,omitempty"`
@@ -252,6 +254,7 @@ type Attempt struct {
 type Result struct {
 	Normalization *Normalization `json:"normalization,omitempty"`
 	CheckFailure  string         `json:"check_failure,omitempty"`
+	ProjectChecks string         `json:"project_checks,omitempty"`
 	DurationMS    int64          `json:"duration_ms,omitempty"`
 	Skipped       bool           `json:"skipped,omitempty"`
 	Fingerprint   string         `json:"fingerprint,omitempty"`
@@ -372,7 +375,16 @@ type ContextUsage struct {
 	Window int64 `json:"window"`
 }
 
+// CommandResult identifies a completed command reported by the provider.
+// Fingerprint is filled by Kapell from the workspace at command completion.
+type CommandResult struct {
+	Command     string `json:"command"`
+	ExitCode    int    `json:"exit_code"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
 type ProviderEvent struct {
+	Command   *CommandResult `json:",omitempty"`
 	Kind      string
 	Session   string        `json:"-"`
 	TextDelta string        `json:"-"`

@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.9-rc"
+var version = "R23.10-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -1013,6 +1013,13 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 				ch.publish(runUpdate{task: task, saved: true})
 			}
 			prompt = ""
+		}
+		if err == nil && !resume && prompt != "" && task.Automatic && task.State == "completed" && task.Worktree == "" {
+			var cfg domain.Config
+			cfg, err = readAutoConfig(policy, explicit)
+			if err == nil {
+				options.FollowUpChecks = &cfg.Checks
+			}
 		}
 		if err == nil {
 			if ctx.Err() == nil || (!task.Terminal() && errors.Is(context.Cause(ctx), workflow.ErrUserCancelled)) {
