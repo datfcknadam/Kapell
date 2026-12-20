@@ -159,6 +159,11 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if err := validObjective(objective, t.Config.ContextBytes); err != nil {
 		return err
 	}
+	request := objective
+	objective, project, err := clarifyProjectRequest(ctx, t, objective)
+	if err != nil {
+		return err
+	}
 	cfg := t.Config
 	if t.Worktree == "" && checks != nil {
 		cfg.Checks = *checks
@@ -191,7 +196,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if started.IsZero() {
 		started = time.Now()
 	}
-	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, t.RepoHint, t, started)
+	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, project, t, started)
 	if err != nil {
 		return err
 	}
@@ -201,7 +206,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	}
 	root, revision := t.Repo, t.Revision
 	if kind != domain.KindLargestFile && (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
-		root, revision, err = workspace.LocateProject(ctx, t.RepoHint)
+		root, revision, err = workspace.LocateProject(ctx, project)
 		if err != nil {
 			return err
 		}
@@ -229,7 +234,14 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		t.SelfHosting = selfHosting
 		t.Repo, t.Revision, t.Worktree = root, revision, filepath.Join(e.Dir, "worktrees", t.ID)
 	}
-	turn.Classification = record
+	turn.Objective, turn.Classification = request, record
+	t.RepoHint = project
+	if root != "" {
+		t.RepoHint = root
+	}
+	if request != objective {
+		e.log(t, "resumed project objective after clarification")
+	}
 	if record != nil && record.Requested {
 		t.ExecutionStarted = started
 	}

@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.10-rc"
+var version = "R23.11-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -371,6 +371,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.draftPersisted = msg.revision
 		}
+		m.syncTaskProject()
 	case connectionChecked:
 		m.connection = string(msg)
 	case sessionsResult:
@@ -471,6 +472,7 @@ func (m *conversation) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.cancel = nil
 			m.cancelling = false
 			m.notice = friendly(m.task.Message)
+			m.syncTaskProject()
 			if msg.err != nil {
 				m.notice = friendly(msg.err.Error())
 				if errors.Is(msg.err, context.Canceled) && !m.task.Terminal() {
@@ -1046,6 +1048,25 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 func (m *conversation) stopRun() {
 	m.cancelling = true
 	m.cancel(workflow.ErrUserCancelled)
+}
+
+// A directory supplied in a text-only conversation can bind that conversation
+// to a different project. Switch the source after saving the previous draft.
+func (m *conversation) syncTaskProject() {
+	project := taskProject(m.task)
+	if m.updates != nil || m.draftWriting || m.task.Worktree == "" || project == "" || project == m.project {
+		return
+	}
+	if err := m.saveDraft(); err != nil {
+		m.notice = friendly(err.Error())
+		return
+	}
+	m.project = project
+	m.editor.Reset()
+	m.pasted = false
+	m.loadDraft()
+	m.draftRevision = m.draftPersisted
+	m.refreshWorkspaces()
 }
 
 func taskProject(t domain.Task) string {

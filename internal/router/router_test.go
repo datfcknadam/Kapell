@@ -63,3 +63,22 @@ func TestEconomyRouting(t *testing.T) {
 		t.Fatalf("unbounded effort fallback: %+v", got)
 	}
 }
+
+func TestProjectContinuationAndReadOnlyRequests(t *testing.T) {
+	for _, tc := range []struct{ objective, kind string }{
+		{"найди план развития проекта и продолжи последний пункт", "code_editing"},
+		{"найди этап разработки проекта и продолжи его выполнять", "code_editing"},
+		{"найди дорожную карту, затем заверши следующий этап", "code_editing"},
+		{"Find the project roadmap and finish the final milestone", "code_editing"},
+		{"найди план развития проекта", string(domain.IntentRepositorySearch)},
+		{"show complete project plan", string(domain.IntentRepositorySearch)},
+		{"найди план развития проекта и продолжи последний пункт, файлы не меняй", string(domain.IntentRepositorySearch)},
+		{"как продолжить разработку проекта?", "text"},
+		{"исправь ошибку режима read-only в проекте", "debugging"},
+		{"исправь баг, не меняй API", "debugging"},
+	} {
+		if kind, _ := Intent(tc.objective); kind != tc.kind {
+			t.Errorf("%q classified as %s, expected %s", tc.objective, kind, tc.kind)
+		}
+	}
+}

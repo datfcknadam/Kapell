@@ -98,15 +98,19 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 	baseline, _ := (classify.HeuristicClassifier{}).Classify(ctx, input)
 	record = &domain.Classification{Source: "heuristic", Profile: baseline}
 	applyProfile := func(profile domain.TaskProfile) {
-		if kind == "text" && !router.StandaloneText(objective) &&
-			!profile.RequiresEdit && profile.RequiresContext &&
-			(profile.Intent == domain.IntentRepositorySearch || profile.Intent == domain.IntentCodeAnalysis ||
-				profile.Intent == domain.IntentExplanation || profile.Intent == domain.IntentArchitecture) {
+		if (kind == "text" || kind == repositorySearchKind) && profile.RequiresEdit && profile.RequiresContext && router.ProjectReference(objective) && !router.ExplicitReadOnly(objective) {
+			kind, complexity = "code_editing", 1
+			record.Reason = "classified_project_edit"
+		}
+		if kind == "text" && !router.StandaloneText(objective) && profile.RequiresContext &&
+			(!profile.RequiresEdit && (profile.Intent == domain.IntentRepositorySearch || profile.Intent == domain.IntentCodeAnalysis ||
+				profile.Intent == domain.IntentExplanation || profile.Intent == domain.IntentArchitecture) ||
+				router.ProjectReference(objective) && router.ExplicitReadOnly(objective)) {
 			kind, complexity = repositorySearchKind, 1
 			record.Reason = "repository_context"
 		} else if hint, _ := executionHint(objective, kind, complexity); hint == domain.ExecutionDirect &&
 			profile.RequiresEdit && (profile.Complexity == domain.ComplexityHigh || profile.Complexity == domain.ComplexityExtreme ||
-			profile.Scope == domain.ScopeMultiModule || profile.Scope == domain.ScopeRepository || profile.Risk == "high") {
+			profile.Scope == domain.ScopeMultiModule || profile.Risk == "high") {
 			complexity = 3
 			record.Reason = "broader_edit_scope"
 		} else if record.Reason == "" {

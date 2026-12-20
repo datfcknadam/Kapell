@@ -1088,3 +1088,29 @@ func TestWorkspaceSelectionWithoutGit(t *testing.T) {
 		t.Fatalf("directory selection lost project or draft: %s %q", m.project, m.editor.Value())
 	}
 }
+
+func TestProjectClarificationSwitchesSourceAndPreservesDrafts(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, target := filepath.Join(root, "old"), filepath.Join(root, "target")
+	for _, dir := range []string{old, target} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := newConversation(t.Context(), workflow.Engine{Dir: root}, old)
+	oldDraft := m.draftPath()
+	m.editor.SetValue("previous draft")
+	targetDraft := filepath.Join(root, "drafts", fmt.Sprintf("%x.txt", draftKey(target)))
+	if err := saveDraft(targetDraft, "target draft"); err != nil {
+		t.Fatal(err)
+	}
+	m.task = domain.Task{ID: "selected", Repo: target, Worktree: filepath.Join(root, "task")}
+	m.syncTaskProject()
+	data, err := os.ReadFile(oldDraft)
+	if err != nil || string(data) != "previous draft" || m.project != target || m.editor.Value() != "target draft" {
+		t.Fatalf("drafts: %q, project %q, editor %q, err=%v", data, m.project, m.editor.Value(), err)
+	}
+}

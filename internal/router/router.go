@@ -24,6 +24,41 @@ func StandaloneText(objective string) bool {
 	return false
 }
 
+// ProjectReference distinguishes project work from an unrelated conversation.
+func ProjectReference(objective string) bool {
+	s := strings.ToLower(objective)
+	return sourcePathMention.MatchString(s) || containsAny(s, "проект", "репозитори", "кодовую баз", "исходник", "разработ", "дорожную карт", "план развития", "project", "repository", "codebase", "source code", "development", "roadmap")
+}
+
+func containsAny(s string, words ...string) bool {
+	return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(s, word) })
+}
+
+var continuationCommand = regexp.MustCompile(`(?i)(^|[,;.!?:]\s*|(?:^|\s)(?:и|затем|потом|пожалуйста|давай|нужно|надо|необходимо|можешь|можете|and|then|please|can you|could you)\s+)(?:продолжи(?:те)?|продолжай(?:те)?|продолжить|заверши(?:те)?|завершить|доведи(?:те)?|доделай(?:те)?|выполни(?:те)?|выполнить|continue|resume|complete|finish|execute)(?:\s|$|[.!?])`)
+
+// A continuation may refer to a milestone, a plan item, or the project itself.
+func ProjectContinuation(objective string) bool {
+	s := strings.TrimSpace(strings.ToLower(objective))
+	return continuationCommand.MatchString(s) && (ProjectReference(s) || containsAny(s, "план", "пункт", "этап", "задач", "реализац", "работ", "plan", "milestone", "stage", "step", "task", "implementation", "work"))
+}
+
+// ExplicitReadOnly protects questions, lookup requests and explicit instructions
+// against expanding a read-only task into a write based on model classification.
+func ExplicitReadOnly(objective string) bool {
+	s := strings.ToLower(strings.TrimSpace(objective))
+	if StandaloneText(s) || containsAny(s, "не изменяй файлы", "файлы не изменяй", "не меняй файлы", "файлы не меняй", "ничего не меняй", "ничего не изменяй", "не меняй ничего", "не меняй код", "не изменяй код", "не редактируй файлы", "не правь файлы", "без внесения изменений", "без изменения файлов", "только анализ", "do not edit files", "do not modify files", "don't edit files", "don't change files", "read-only analysis", "read-only review", "only analyze", "without changing files", "no code changes", "do not modify code") || strings.HasSuffix(strings.TrimRight(s, ".!"), "без правок") || strings.HasSuffix(strings.TrimRight(s, ".!"), "без изменений") {
+		return true
+	}
+	if slices.ContainsFunc([]string{"как ", "почему ", "что ", "зачем ", "где ", "what ", "why ", "how ", "where ", "which ", "объясни ", "расскажи ", "explain ", "describe ", "переведи ", "translate ", "summarize ", "резюм", "классифиц", "classify "}, func(prefix string) bool { return strings.HasPrefix(s, prefix) }) {
+		return true
+	}
+	if ProjectContinuation(s) {
+		return false
+	}
+	return slices.ContainsFunc([]string{"найди ", "покажи ", "определи ", "посмотри ", "проанализируй ", "find ", "show ", "locate ", "list ", "inspect ", "analyze "}, func(prefix string) bool { return strings.HasPrefix(s, prefix) }) &&
+		!containsAny(s, " и исправ", " и сделай", " и реализ", " и добав", " и измени", " и обнови", " and fix", " and implement", " and change", " and update", " and add")
+}
+
 func Classify(objective string) (string, int) {
 	s := strings.ToLower(objective)
 	rules := []struct {
@@ -192,7 +227,10 @@ func Intent(objective string) (string, int) {
 	has := func(words ...string) bool {
 		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(s, word) })
 	}
-	write := has("implement", "add ", "fix ", "adjust ", "edit ", "modify ", "replace ", "change ", "refactor", "create ", "rename ", "remove ", "update ", "delete ", "rewrite ", "переимен", "удали", "обнови", "рефактор", "сделай", "реализ", "добав", "исправ", "замени", "измени", "перепиши", "создай", "продолжи разработ", "продолжай разработ", "продолжи его выполнять", "продолжи выполнение", "продолжи работу", "продолжи реализ", "continue working", "continue development", "resume development", "continue implementing")
+	write := has("implement", "add ", "fix ", "adjust ", "edit ", "modify ", "replace ", "change ", "refactor", "create ", "rename ", "remove ", "update ", "delete ", "rewrite ", "переимен", "удали", "обнови", "рефактор", "сделай", "реализ", "добав", "исправ", "замени", "измени", "перепиши", "создай") || ProjectContinuation(s)
+	if ExplicitReadOnly(s) {
+		write = false
+	}
 	if slices.ContainsFunc([]string{"how ", "why ", "what is ", "explain ", "как ", "почему ", "объясни ", "расскажи "},
 		func(prefix string) bool { return strings.HasPrefix(s, prefix) }) {
 		if has("repo", "codebase", "репозитори", "проекте", "the project", "this project", "our project", "этого проекта", "текущего проекта") || sourcePathMention.MatchString(s) {
@@ -225,7 +263,7 @@ func Intent(objective string) (string, int) {
 		return "code_editing", 2
 	}
 	if !write {
-		if has("найди", "определи", "покажи", "find ", "locate ", "show ") && has("этап разработки", "development stage", "project milestone", "текущий этап") {
+		if has("найди", "определи", "покажи", "find ", "locate ", "show ") && (ProjectReference(s) || has("этап разработки", "development stage", "project milestone", "текущий этап")) {
 			return string(domain.IntentRepositorySearch), 1
 		}
 		switch kind {
