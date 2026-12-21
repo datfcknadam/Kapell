@@ -265,6 +265,7 @@ type Attempt struct {
 }
 
 type Result struct {
+	ToolHandoff       bool           `json:"tool_handoff,omitempty"`
 	Normalization     *Normalization `json:"normalization,omitempty"`
 	CheckFailure      string         `json:"check_failure,omitempty"`
 	ProjectChecks     string         `json:"project_checks,omitempty"`

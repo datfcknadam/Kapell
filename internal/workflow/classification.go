@@ -69,6 +69,9 @@ func classificationContext(ctx context.Context, project, objective string, previ
 }
 
 func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models ModelOverride, objective, taskID, project string, previous *domain.Task, started time.Time) (kind string, complexity int, record *domain.Classification, err error) {
+	if cfg.Routing.Classifier.Mode == "semantic" {
+		return e.classifySemanticTurn(ctx, cfg, models, objective, taskID, project, previous, started)
+	}
 	kind, complexity = localIntent(objective)
 	if previous != nil && kind == "text" && (continuationReply(objective) || retryReply(objective)) {
 		for i := len(previous.Turns) - 1; i >= 0; i-- {
@@ -159,6 +162,15 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 		return
 	}
 
+	profile, ok, err := e.inferTaskProfile(ctx, cfg, settings, taskID, started, input, record, false)
+	if ok {
+		record.Source, record.Profile = "llm", profile
+		applyProfile(profile)
+	}
+	return kind, complexity, record, err
+}
+
+func (e Engine) inferTaskProfile(ctx context.Context, cfg domain.Config, settings domain.ClassifierConfig, taskID string, started time.Time, input classify.ClassificationContext, record *domain.Classification, semantic bool) (profile domain.TaskProfile, ok bool, err error) {
 	start := time.Now()
 	defer func() { record.LatencyMS = time.Since(start).Milliseconds() }()
 	deadlineCtx, stop := executionContext(ctx, cfg.Resources, started)
@@ -168,7 +180,7 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 
 	var limit domain.LimitError
 	var group string
-	classifier := classify.LLMClassifier{InputBudget: settings.MaxInputTokens, Infer: func(ctx context.Context, prompt string, schema json.RawMessage) (string, error) {
+	classifier := classify.LLMClassifier{Semantic: semantic, InputBudget: settings.MaxInputTokens, Infer: func(ctx context.Context, prompt string, schema json.RawMessage) (string, error) {
 		registry, err := e.providerRegistry(map[string]domain.ProviderConfig{chatGPTPlan: cfg.Providers[chatGPTPlan]})
 		if err != nil {
 			return "", err
@@ -268,8 +280,7 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 	case failure != nil:
 		record.Reason = "provider_unavailable"
 	default:
-		record.Source, record.Profile = "llm", profile
-		applyProfile(profile)
+		ok = true
 	}
 	return
 }

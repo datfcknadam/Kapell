@@ -13,12 +13,23 @@ import (
 	"kapell/internal/workspace"
 )
 
+type Operation struct {
+	Turn      int               `json:"turn"`
+	Action    domain.TaskAction `json:"action"`
+	State     string            `json:"state,omitempty"`
+	Check     string            `json:"check,omitempty"`
+	Objective string            `json:"objective"`
+	Result    string            `json:"result,omitempty"`
+}
+
 type ClassificationContext struct {
-	Objective     string   `json:"request"`
-	Previous      string   `json:"previous_request,omitempty"`
-	PreviousKind  string   `json:"previous_kind,omitempty"`
-	PreviousCheck string   `json:"previous_check,omitempty"`
-	ProjectFiles  []string `json:"project_files,omitempty"`
+	Operations    []Operation `json:"operations,omitempty"`
+	BoundProject  bool        `json:"bound_project,omitempty"`
+	Objective     string      `json:"request"`
+	Previous      string      `json:"previous_request,omitempty"`
+	PreviousKind  string      `json:"previous_kind,omitempty"`
+	PreviousCheck string      `json:"previous_check,omitempty"`
+	ProjectFiles  []string    `json:"project_files,omitempty"`
 }
 
 type Classifier interface {
@@ -93,6 +104,7 @@ func (HeuristicClassifier) Classify(_ context.Context, req ClassificationContext
 
 // LLMClassifier delegates transport, model selection and accounting to the caller.
 type LLMClassifier struct {
+	Semantic    bool
 	InputBudget int
 	Infer       func(context.Context, string, json.RawMessage) (string, error)
 }
@@ -137,6 +149,9 @@ func (c LLMClassifier) Classify(ctx context.Context, req ClassificationContext) 
 	if sensitiveInput(req.Objective) {
 		return domain.TaskProfile{}, ErrSensitive
 	}
+	if c.Semantic {
+		return c.classifySemantic(ctx, req)
+	}
 	if sensitiveInput(req.Previous) {
 		req.Previous = ""
 	}
@@ -170,44 +185,56 @@ func (c LLMClassifier) Classify(ctx context.Context, req ClassificationContext) 
 	return parse(reply)
 }
 
-func parse(reply string) (domain.TaskProfile, error) {
-	var profile domain.TaskProfile
+func decodeFields(reply string, fields map[string]any) bool {
 	if len(reply) > 1024 {
-		return profile, ErrInvalid
+		return false
 	}
 	dec := json.NewDecoder(strings.NewReader(reply))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return profile, ErrInvalid
+		return false
 	}
-	fields := map[string]any{"intent": &profile.Intent, "complexity": &profile.Complexity, "scope": &profile.Scope,
-		"requires_edit": &profile.RequiresEdit, "requires_context": &profile.RequiresContext, "risk": &profile.Risk, "capabilities": &profile.Capabilities}
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return profile, ErrInvalid
+			return false
 		}
 		name, _ := key.(string)
 		var value json.RawMessage
 		dst, ok := fields[name]
 		if !ok || dec.Decode(&value) != nil || string(value) == "null" || json.Unmarshal(value, dst) != nil {
-			return profile, ErrInvalid
+			return false
 		}
 		delete(fields, name)
 	}
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(fields) != 0 {
+		return false
+	}
+	_, err := dec.Token()
+	return err == io.EOF
+}
+
+func parse(reply string) (domain.TaskProfile, error) {
+	var profile domain.TaskProfile
+	fields := map[string]any{"intent": &profile.Intent, "complexity": &profile.Complexity, "scope": &profile.Scope,
+		"requires_edit": &profile.RequiresEdit, "requires_context": &profile.RequiresContext, "risk": &profile.Risk, "capabilities": &profile.Capabilities}
+	if !decodeFields(reply, fields) || !validProfile(profile) {
 		return profile, ErrInvalid
 	}
-	if _, err := dec.Token(); err != io.EOF || !slices.Contains(intents, profile.Intent) ||
+	return profile, nil
+}
+
+func validProfile(profile domain.TaskProfile) bool {
+	if !slices.Contains(intents, profile.Intent) ||
 		!slices.Contains(complexities, profile.Complexity) || !slices.Contains(scopes, profile.Scope) ||
 		!slices.Contains(risks, profile.Risk) || len(profile.Capabilities) > len(capabilities) {
-		return profile, ErrInvalid
+		return false
 	}
 	seen := map[string]bool{}
 	for _, capability := range profile.Capabilities {
 		if !slices.Contains(capabilities, capability) || seen[capability] {
-			return profile, ErrInvalid
+			return false
 		}
 		seen[capability] = true
 	}
-	return profile, nil
+	return true
 }

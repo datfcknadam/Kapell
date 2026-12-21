@@ -65,7 +65,7 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 	if err != nil {
 		return domain.Task{}, err
 	}
-	mode, _ := executionHint(objective, kind, complexity)
+	mode, _ := routeExecutionHint(objective, kind, complexity, record)
 	var root, revision string
 	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || (mode != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast) || repositoryRead(kind)) {
 		root, revision, err = workspace.LocateProject(ctx, repo)
@@ -73,7 +73,7 @@ func (e Engine) NewAuto(ctx context.Context, repo, objective string, cfg domain.
 			return domain.Task{}, err
 		}
 	}
-	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, complexity)
+	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, complexity, record)
 	if err != nil {
 		return domain.Task{}, err
 	}
@@ -151,7 +151,7 @@ func autoSteps(objective string, models ModelOverride) (string, int, []domain.St
 	return kind, complexity, executionSteps(mode, kind, review, models)
 }
 
-func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride, checks *[][]string) error {
+func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride, checks *[][]string, classifier *domain.ClassifierConfig) error {
 	if !t.Automatic {
 		return errors.New("follow-up requests require an automatic conversation")
 	}
@@ -159,11 +159,25 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return err
 	}
 	request := objective
-	objective, project, err := clarifyProjectRequest(ctx, t, objective)
+	cfg := t.Config
+	if classifier != nil {
+		cfg.Routing.Classifier = *classifier
+	}
+	project := t.RepoHint
+	if project == "" {
+		project = t.Repo
+	}
+	var err error
+	if cfg.Routing.Classifier.Mode == "semantic" {
+		if path, ok := directoryReply(request); ok && t.Worktree == "" {
+			project, err = resolveDirectoryReply(ctx, project, path)
+		}
+	} else {
+		objective, project, err = clarifyProjectRequest(ctx, t, objective)
+	}
 	if err != nil {
 		return err
 	}
-	cfg := t.Config
 	if t.Worktree == "" && checks != nil {
 		cfg.Checks = *checks
 	}
@@ -202,7 +216,10 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	var steps []domain.Step
 	var complexity int
 	var record *domain.Classification
-	verification := followUpVerification(t, request, cfg, models)
+	var verification domain.Step
+	if cfg.Routing.Classifier.Mode != "semantic" {
+		verification = followUpVerification(t, request, cfg, models)
+	}
 	if verification.Role != "" {
 		turn = domain.Turn{Kind: localChecksKind, Mode: domain.ExecutionLocal, Reason: "continue project verification from the retained workspace"}
 		if verification.ProviderCheck() {
@@ -216,7 +233,8 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 			return err
 		}
 		record = classification
-		mode, _ := executionHint(objective, kind, score)
+		objective = semanticObjective(objective, t, record)
+		mode, _ := routeExecutionHint(objective, kind, score, record)
 		if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
 			mode = cfg.Execution
 		}
@@ -226,7 +244,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 				return err
 			}
 		}
-		turn, complexity, steps, err = adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, score)
+		turn, complexity, steps, err = adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, score, record)
 		if err != nil {
 			return err
 		}
@@ -281,6 +299,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	t.PendingPrompt, t.PendingStep = "", 0
 	t.Native, t.Config.Native = nextNative, cfg.Native
 	t.Config.Checks, t.Config.AutoProjectChecks = cfg.Checks, cfg.AutoProjectChecks
+	t.Config.Routing.Classifier = cfg.Routing.Classifier
 	t.Turns = append(t.Turns, turn)
 	t.Config.Workflow = append(t.Config.Workflow, steps...)
 	t.Kind, t.Complexity = turn.Kind, complexity

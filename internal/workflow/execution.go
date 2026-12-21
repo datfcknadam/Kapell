@@ -37,8 +37,13 @@ func localIntent(objective string) (string, int) {
 	return router.Intent(objective)
 }
 
-func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg domain.Config, models ModelOverride, kind string, complexity int) (domain.Turn, int, []domain.Step, error) {
-	hint, review := executionHint(objective, kind, complexity)
+func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg domain.Config, models ModelOverride, kind string, complexity int, records ...*domain.Classification) (domain.Turn, int, []domain.Step, error) {
+	var record *domain.Classification
+	if len(records) > 0 {
+		record = records[0]
+	}
+	semantic := isSemanticRoute(record)
+	hint, review := routeExecutionHint(objective, kind, complexity, record)
 	if domain.IsAstra(models.ChatGPT) || domain.IsAstra(models.Codex) {
 		return domain.Turn{}, 0, nil, fmt.Errorf("automatic execution excludes Astra")
 	}
@@ -70,6 +75,19 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		case domain.ExecutionDeep:
 			turn.Reason = "objective describes a broad or high-risk change"
 		}
+	}
+	if semantic && turn.Mode == domain.ExecutionFast {
+		steps := executionSteps(turn.Mode, kind, false, models)
+		if repositoryRead(kind) || record.ResolvedAction == domain.ActionUnknown || kind == "text" && record.ResolvedAction != domain.ActionAnswer {
+			steps[0].Provider, steps[0].Model = "codex", models.Codex
+			turn.Reason = "semantic request needs a tool-capable read-only executor"
+		}
+		return turn, complexity, steps, nil
+	}
+	if semantic && kind == generalAgentKind && turn.Mode == domain.ExecutionDirect {
+		turn.Reason = "semantic classification unavailable or uncertain; delegate the request to the project executor"
+		turn.ScopeCheck = true
+		return turn, complexity, executionSteps(turn.Mode, kind, false, models), nil
 	}
 	if turn.Mode == domain.ExecutionLocal || kind == localChecksKind && (turn.Mode == domain.ExecutionDirect || turn.Mode == domain.ExecutionDeep) {
 		if len(cfg.Checks) == 0 && (!cfg.AutoProjectChecks || cfg.Execution == domain.ExecutionLocal) {
@@ -122,13 +140,13 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 				return turn, 0, nil, err
 			}
 			if activeNativeFirst(cfg) {
-				if hint == domain.ExecutionDeep || objectivelyDeep(review, files, objective) {
+				if hint == domain.ExecutionDeep || componentCount(files) > 1 || !semantic && objectivelyDeep(review, files, objective) {
 					turn.Mode, turn.Reason = domain.ExecutionDeep, "cross-component or high-risk change needs deliberate review"
 					turn.ScopeCheck = false
 				} else if len(cfg.Checks) == 0 {
 					turn.Mode, turn.Reason = domain.ExecutionDirect, "project checks run by Codex"
 				} else {
-					eligibility := nativeEligibility(ctx, repo, revision, objective, cfg, files, models)
+					eligibility := nativeEligibility(ctx, repo, revision, objective, cfg, files, models, record)
 					turn.Eligibility = &eligibility
 					if eligibility.Eligible {
 						turn.Mode, turn.WriteModel, turn.Reason = domain.ExecutionNative, nativeModel, "native-first eligibility passed"
@@ -162,6 +180,26 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 		steps[0].Model = turn.WriteModel
 	}
 	return turn, complexity, steps, nil
+}
+
+// A semantic decision never consults natural-language keyword tables.
+func routeExecutionHint(objective, kind string, complexity int, record *domain.Classification) (domain.ExecutionMode, bool) {
+	if !isSemanticRoute(record) {
+		return executionHint(objective, kind, complexity)
+	}
+	switch kind {
+	case localChecksKind, domain.KindLargestFile:
+		return domain.ExecutionLocal, false
+	case "text", repositorySearchKind, "architecture", "research", "planning", "classification", "summarization", "code_review":
+		return domain.ExecutionFast, false
+	}
+	if kind == generalAgentKind {
+		return domain.ExecutionDirect, false
+	}
+	if complexity >= 3 || record.Profile.Risk == "high" || record.Profile.Scope == domain.ScopeMultiModule {
+		return domain.ExecutionDeep, true
+	}
+	return domain.ExecutionDirect, false
 }
 
 func executionHint(objective, kind string, complexity int) (mode domain.ExecutionMode, review bool) {
@@ -307,6 +345,17 @@ func (e Engine) expandReview(ctx context.Context, t *domain.Task) (bool, error) 
 	if turn == nil || !turn.ScopeCheck || turn.Mode != domain.ExecutionDirect ||
 		failedRole(t, len(t.Config.Workflow), "tester") {
 		return false, nil
+	}
+	if t.Kind == generalAgentKind {
+		for i := len(t.Attempts) - 1; i >= 0; i-- {
+			a := t.Attempts[i]
+			if a.Step < turnStart(t) {
+				break
+			}
+			if t.Config.Workflow[a.Step].Writes() && a.Status == "succeeded" && a.Before == a.After {
+				return false, nil
+			}
+		}
 	}
 	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
 	if err != nil {

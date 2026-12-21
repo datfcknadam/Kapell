@@ -357,6 +357,16 @@ func (m *conversation) content() string {
 			fmt.Fprintln(&b, safeText(turn.Reason))
 			if turn.Classification != nil {
 				fmt.Fprintf(&b, "Classification · %s · %s · %s\n", turn.Classification.Source, turn.Classification.Profile.Intent, turn.Classification.Reason)
+				if turn.Classification.Profile.Action != "" {
+					fmt.Fprintf(&b, "Action · %s", turn.Classification.Profile.Action)
+					if target := turn.Classification.Profile.TargetTurn; target > 0 {
+						fmt.Fprintf(&b, " · turn %d", target)
+					}
+					if resolved := turn.Classification.ResolvedAction; resolved != "" && resolved != turn.Classification.Profile.Action {
+						fmt.Fprintf(&b, " → %s", resolved)
+					}
+					fmt.Fprintln(&b)
+				}
 			}
 			if turn.Eligibility != nil && !turn.Eligibility.Eligible {
 				fmt.Fprintln(&b, "Native eligibility · "+safeText(strings.Join(turn.Eligibility.Reasons, "; ")))

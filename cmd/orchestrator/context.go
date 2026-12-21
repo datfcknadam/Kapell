@@ -28,7 +28,10 @@ func contextCommand(policy func() string) *cobra.Command {
 					return err
 				}
 			}
-			kind, _ := router.Intent(args[0])
+			kind := ""
+			if cfg.Routing.Classifier.Mode != "semantic" {
+				kind, _ = router.Intent(args[0])
+			}
 			query := workspace.ContextQuery{Objective: args[0], Previous: previous, Architecture: kind == "architecture" || directory, Directory: directory, Bytes: cfg.ContextBytes / 4, MaxFiles: 12}
 			if changes {
 				query.Changed = snap.Files

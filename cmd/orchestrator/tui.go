@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.15-rc"
+var version = "R23.16-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -996,11 +996,17 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 			}
 			prompt = ""
 		}
-		if err == nil && !resume && prompt != "" && task.Automatic && task.Worktree == "" {
-			var cfg domain.Config
-			cfg, err = readAutoConfig(policy, explicit)
-			if err == nil {
-				options.FollowUpChecks = &cfg.Checks
+		if err == nil && !resume && prompt != "" && task.Automatic && (task.Worktree == "" || task.Config.Routing.Classifier.Mode == "hybrid") {
+			cfg, configErr := readAutoConfig(policy, explicit)
+			if configErr == nil {
+				if task.Worktree == "" {
+					options.FollowUpChecks = &cfg.Checks
+				}
+				if task.Config.Routing.Classifier.Mode == "hybrid" && cfg.Routing.Classifier.Mode == "semantic" {
+					options.FollowUpClassifier = &cfg.Routing.Classifier
+				}
+			} else if task.Worktree == "" {
+				err = configErr
 			}
 		}
 		if err == nil {

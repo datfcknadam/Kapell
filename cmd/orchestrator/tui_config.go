@@ -37,7 +37,7 @@ func (f settingField) choices() []string {
 	case "routing.policy":
 		return []string{"", "economy", "balanced", "quality"}
 	case "routing.classifier.mode":
-		return []string{"", "off", "heuristic", "llm", "hybrid"}
+		return []string{"", "off", "heuristic", "llm", "hybrid", "semantic"}
 	}
 	return nil
 }
@@ -127,7 +127,7 @@ func (m *conversation) openSettings(task bool) tea.Cmd {
 			settingField{"routing.adaptive", "Adaptive model selection", strconv.FormatBool(cfg.Routing.AdaptiveEnabled()), "use comparable verified outcome and usage history", false},
 			settingField{"routing.adaptive_stages", "Adaptive repair routing", strconv.FormatBool(cfg.Routing.AdaptiveStages), "raise effort or change model after a verified failure", false},
 			settingField{"routing.adaptive_shadow", "Adaptive shadow mode", strconv.FormatBool(cfg.Routing.AdaptiveShadow), "record candidate decisions without changing the model", false},
-			settingField{"routing.classifier.mode", "Classifier", cfg.Routing.Classifier.Mode, "off / heuristic / llm / hybrid; blank uses default", false},
+			settingField{"routing.classifier.mode", "Classifier", cfg.Routing.Classifier.Mode, "semantic / off / heuristic / llm / hybrid", false},
 			settingField{"context_bytes", "Context bytes", strconv.Itoa(cfg.ContextBytes), "4096–262144 bytes", true},
 		)
 		m.openPanel("/config")

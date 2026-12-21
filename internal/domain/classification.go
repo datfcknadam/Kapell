@@ -16,7 +16,7 @@ type ClassifierConfig struct {
 
 func (c ClassifierConfig) Validate() error {
 	switch c.Mode {
-	case "", "off", "heuristic", "llm", "hybrid":
+	case "", "off", "heuristic", "llm", "hybrid", "semantic":
 	default:
 		return fmt.Errorf("invalid routing.classifier.mode %q", c.Mode)
 	}
@@ -38,6 +38,9 @@ func (c ClassifierConfig) WithDefaults() ClassifierConfig {
 	}
 	if c.MaxInputTokens == 0 {
 		c.MaxInputTokens = 1500
+		if c.Mode == "semantic" {
+			c.MaxInputTokens = 3000
+		}
 	}
 	if c.MaxOutputTokens == 0 {
 		c.MaxOutputTokens = 300
@@ -51,6 +54,22 @@ func (c ClassifierConfig) WithDefaults() ClassifierConfig {
 type Intent string
 type Complexity string
 type Scope string
+
+type TaskAction string
+
+const (
+	ActionAnswer      TaskAction = "answer"
+	ActionClassify    TaskAction = "classify"
+	ActionSummarize   TaskAction = "summarize"
+	ActionInspect     TaskAction = "inspect_project"
+	ActionReview      TaskAction = "review_project"
+	ActionEdit        TaskAction = "edit_project"
+	ActionVerify      TaskAction = "verify_project"
+	ActionRepeat      TaskAction = "repeat_operation"
+	ActionContinue    TaskAction = "continue_operation"
+	ActionLargestFile TaskAction = "find_largest_file"
+	ActionUnknown     TaskAction = "unknown"
+)
 
 const (
 	IntentConversation     Intent = "conversation"
@@ -83,6 +102,8 @@ const (
 )
 
 type TaskProfile struct {
+	Action          TaskAction `json:"action,omitempty"`
+	TargetTurn      int        `json:"target_turn,omitempty"`
 	Intent          Intent     `json:"intent"`
 	Complexity      Complexity `json:"complexity"`
 	Scope           Scope      `json:"scope"`
@@ -93,14 +114,15 @@ type TaskProfile struct {
 }
 
 type Classification struct {
-	Source        string      `json:"source"`
-	Profile       TaskProfile `json:"profile"`
-	Reason        string      `json:"reason,omitempty"`
-	Requested     bool        `json:"requested,omitempty"`
-	Provider      string      `json:"provider,omitempty"`
-	Model         string      `json:"model,omitempty"`
-	Effort        string      `json:"effort,omitempty"`
-	TerminalEvent string      `json:"terminal_event,omitempty"`
-	LatencyMS     int64       `json:"latency_ms"`
-	Usage         Usage       `json:"usage,omitzero"`
+	ResolvedAction TaskAction  `json:"resolved_action,omitempty"`
+	Source         string      `json:"source"`
+	Profile        TaskProfile `json:"profile"`
+	Reason         string      `json:"reason,omitempty"`
+	Requested      bool        `json:"requested,omitempty"`
+	Provider       string      `json:"provider,omitempty"`
+	Model          string      `json:"model,omitempty"`
+	Effort         string      `json:"effort,omitempty"`
+	TerminalEvent  string      `json:"terminal_event,omitempty"`
+	LatencyMS      int64       `json:"latency_ms"`
+	Usage          Usage       `json:"usage,omitzero"`
 }

@@ -77,3 +77,21 @@ func TestClassificationDropsSensitivePreviousRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSemanticDecoderRejectsToolDemandOnTextAndUnknownReferences(t *testing.T) {
+	const base = `{"action":"repeat_operation","target_turn":7,"intent":"testing","complexity":"low","scope":"repository","risk":"low","capabilities":["verify","command"]}`
+	ops := []Operation{{Turn: 7, Action: domain.ActionVerify}}
+	p, err := parseSemantic(base, ops)
+	if err != nil || p.Action != domain.ActionRepeat || p.TargetTurn != 7 {
+		t.Fatalf("semantic profile=%+v err=%v", p, err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(base, `"target_turn":7`, `"target_turn":8`, 1),
+		strings.Replace(strings.Replace(base, `"repeat_operation"`, `"answer"`, 1), `"target_turn":7`, `"target_turn":0`, 1),
+		strings.Replace(base, `"target_turn":7`, `"target_turn":7,"target_turn":7`, 1),
+	} {
+		if _, err := parseSemantic(invalid, ops); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted invalid semantic result %q", invalid)
+		}
+	}
+}

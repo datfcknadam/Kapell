@@ -580,7 +580,7 @@ func taskMetrics(t domain.Task) (total metrics) {
 
 func classifierAttempt(c *domain.Classification) domain.Attempt {
 	a := domain.Attempt{DurationMS: c.LatencyMS, Usage: c.Usage}
-	if c.Source == "llm" {
+	if c.Source == "llm" || c.Source == "semantic" {
 		a.Status = "succeeded"
 	}
 	return a

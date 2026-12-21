@@ -12,7 +12,7 @@ routing:
   adaptive_shadow: true
   native_first: true
   classifier:
-    mode: hybrid
+    mode: semantic
   allow_premium_models: false
   allow_premium_fallback: false
   excluded_model_patterns: ["*astra*"]

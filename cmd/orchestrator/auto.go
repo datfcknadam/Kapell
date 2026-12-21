@@ -39,12 +39,19 @@ func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if previous.Worktree == "" && previous.State == "completed" {
+				if previous.Worktree == "" || previous.Config.Routing.Classifier.Mode == "hybrid" {
 					cfg, err := readAutoConfig(policy(), cmd.Flags().Changed("config"))
-					if err != nil {
+					if err != nil && previous.Worktree == "" {
 						return err
 					}
-					opt.FollowUpChecks = &cfg.Checks
+					if err == nil {
+						if previous.Worktree == "" {
+							opt.FollowUpChecks = &cfg.Checks
+						}
+						if previous.Config.Routing.Classifier.Mode == "hybrid" && cfg.Routing.Classifier.Mode == "semantic" {
+							opt.FollowUpClassifier = &cfg.Routing.Classifier
+						}
+					}
 				}
 				return runTask(cmd, e, follow, opt)
 			}

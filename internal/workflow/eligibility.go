@@ -23,7 +23,7 @@ var capabilityHints = []struct {
 	{regexp.MustCompile(`(?i)(\bgo (get|mod tidy)\b|\b(add|upgrade|update|install|replace) (a |the )?(dependency|dependencies|library|package)\b|go\.mod\b|go\.sum\b)`), "dependency changes requested"},
 }
 
-func nativeEligibility(ctx context.Context, repo, revision, objective string, cfg domain.Config, paths []string, models ModelOverride) domain.NativeEligibility {
+func nativeEligibility(ctx context.Context, repo, revision, objective string, cfg domain.Config, paths []string, models ModelOverride, records ...*domain.Classification) domain.NativeEligibility {
 	policy := domain.NativeConfig{}.Defaults()
 	if cfg.Native != nil {
 		policy = cfg.Native.Defaults()
@@ -43,9 +43,15 @@ func nativeEligibility(ctx context.Context, repo, revision, objective string, cf
 	if len(paths) > policy.Execution.Files || componentCount(paths) > 1 {
 		reasons = append(reasons, "requested edit scope exceeds native limits")
 	}
-	for _, h := range capabilityHints {
-		if h.pattern.MatchString(objective) {
-			reasons = append(reasons, h.reason)
+	if len(records) > 0 && isSemanticRoute(records[0]) {
+		if slices.Contains(records[0].Profile.Capabilities, "command") {
+			reasons = append(reasons, "requested operation requires a command-capable executor")
+		}
+	} else {
+		for _, h := range capabilityHints {
+			if h.pattern.MatchString(objective) {
+				reasons = append(reasons, h.reason)
+			}
 		}
 	}
 	self, err := workspace.IsKapell(ctx, repo, revision)
@@ -102,8 +108,16 @@ func ExplainRoute(ctx context.Context, repo, objective string, cfg domain.Config
 	if err := validObjective(objective, max(cfg.ContextBytes, 8192)); err != nil {
 		return domain.Turn{}, err
 	}
-	kind, score := localIntent(objective)
-	hint, _ := executionHint(objective, kind, score)
+	var kind string
+	var score int
+	var record *domain.Classification
+	if cfg.Routing.Classifier.Mode == "semantic" {
+		cfg.AutoProjectChecks = len(cfg.Checks) == 0
+		kind, score, record, _ = (Engine{}).classifySemanticTurn(ctx, cfg, ModelOverride{PlanOnly: true}, objective, "", repo, nil, time.Now())
+	} else {
+		kind, score = localIntent(objective)
+	}
+	hint, _ := routeExecutionHint(objective, kind, score, record)
 	var root, revision string
 	if kind != domain.KindLargestFile && (cfg.Execution == domain.ExecutionLocal || hint != domain.ExecutionFast && cfg.Execution != domain.ExecutionFast || repositoryRead(kind)) {
 		var err error
@@ -120,11 +134,15 @@ func ExplainRoute(ctx context.Context, repo, objective string, cfg domain.Config
 		return domain.Turn{}, err
 	}
 	cfg.Native = &c
-	turn, _, _, err := adaptiveTurn(ctx, root, revision, objective, cfg, ModelOverride{}, kind, score)
+	turn, _, _, err := adaptiveTurn(ctx, root, revision, objective, cfg, ModelOverride{}, kind, score, record)
 	if err != nil {
 		return turn, err
 	}
-	if turn.Eligibility == nil && root != "" && revision != workspace.DirectoryRevision && len(cfg.Checks) > 0 && (turn.Mode == domain.ExecutionNative || turn.Mode == domain.ExecutionDirect) {
+	turn.Classification = record
+	if record != nil && record.Reason == "offline_preparation" {
+		turn.Reason = "semantic intent will be resolved at execution; showing the available fallback route"
+	}
+	if record == nil && turn.Eligibility == nil && root != "" && revision != workspace.DirectoryRevision && len(cfg.Checks) > 0 && (turn.Mode == domain.ExecutionNative || turn.Mode == domain.ExecutionDirect) {
 		paths, err := requestedFiles(ctx, root, revision, objective)
 		if err != nil {
 			return turn, err

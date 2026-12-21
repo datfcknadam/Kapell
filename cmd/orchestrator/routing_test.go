@@ -20,9 +20,12 @@ func TestRouteExplainDoesNotOpenState(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	var result map[string]any
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil || result["selected_mode"] != "fast" {
-		t.Fatalf("route: %q (%v)", out.String(), err)
+	var result struct {
+		SelectedMode   domain.ExecutionMode   `json:"selected_mode"`
+		Classification *domain.Classification `json:"classification"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Classification == nil || result.Classification.Reason != "offline_preparation" || result.Classification.Requested {
+		t.Fatalf("offline route: %q (%v)", out.String(), err)
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatalf("route opened state: %v", err)

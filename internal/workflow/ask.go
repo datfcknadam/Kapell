@@ -47,8 +47,10 @@ func (e Engine) prepareAsk(prompt, model string, policy domain.RoutingPolicy, re
 		return domain.Task{}, err
 	}
 	kind := "text"
-	if classified, _ := router.Intent(prompt); classified == "classification" || classified == "summarization" {
-		kind = classified
+	if policy.Classifier.Mode != "semantic" {
+		if classified, _ := router.Intent(prompt); classified == "classification" || classified == "summarization" {
+			kind = classified
+		}
 	}
 	id := uuid()
 	prompt = workspace.Clean(prompt)

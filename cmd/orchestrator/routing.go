@@ -22,7 +22,7 @@ func routeCommand(policy func() string, state stateCommand) *cobra.Command {
 				return err
 			}
 			return printJSON(cmd.OutOrStdout(), map[string]any{
-				"selected_mode": turn.Mode, "reason": turn.Reason, "eligibility": turn.Eligibility,
+				"selected_mode": turn.Mode, "reason": turn.Reason, "eligibility": turn.Eligibility, "classification": turn.Classification,
 				"escalation": "explicit resume --native-escalate; requires remaining shared budget and available quota",
 			})
 		}}
