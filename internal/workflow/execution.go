@@ -31,8 +31,7 @@ func localIntent(objective string) (string, int) {
 	if slices.ContainsFunc(largestFileRequests, func(pattern *regexp.Regexp) bool { return pattern.MatchString(normalized) }) {
 		return domain.KindLargestFile, 1
 	}
-	switch strings.ToLower(strings.TrimSpace(objective)) {
-	case "run configured checks", "запусти настроенные проверки":
+	if verificationReply(objective) || normalized == "запусти настроенные проверки" {
 		return localChecksKind, 1
 	}
 	return router.Intent(objective)
@@ -72,12 +71,18 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 			turn.Reason = "objective describes a broad or high-risk change"
 		}
 	}
-	if turn.Mode == domain.ExecutionLocal {
-		if len(cfg.Checks) == 0 {
+	if turn.Mode == domain.ExecutionLocal || kind == localChecksKind && (turn.Mode == domain.ExecutionDirect || turn.Mode == domain.ExecutionDeep) {
+		if len(cfg.Checks) == 0 && (!cfg.AutoProjectChecks || cfg.Execution == domain.ExecutionLocal) {
 			return turn, 0, nil, fmt.Errorf("local mode requires configured checks")
 		}
-		turn.Kind = localChecksKind
-		return turn, complexity, executionSteps(turn.Mode, turn.Kind, false, models), nil
+		turn.Kind, turn.Mode = localChecksKind, domain.ExecutionLocal
+		turn.ScopeCheck = false
+		step := projectVerificationStep(cfg, models)
+		if step.ProviderCheck() {
+			turn.Mode, turn.WriteModel = domain.ExecutionDirect, models.Codex
+			turn.Reason = "discover and execute project verification"
+		}
+		return turn, complexity, []domain.Step{step}, nil
 	}
 	if turn.Mode == domain.ExecutionNative {
 		if revision == workspace.DirectoryRevision {

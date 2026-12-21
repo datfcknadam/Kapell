@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,15 +25,14 @@ func classificationContext(ctx context.Context, project, objective string, previ
 			if workspace.Clean(last.Objective) == last.Objective {
 				input.Previous = workspace.Limit(last.Objective, 256)
 			}
-			for i := len(previous.Config.Workflow) - 1; i >= last.Start; i-- {
-				result, ok := previous.Results[i]
-				if ok && !result.Skipped && previous.Config.Workflow[i].Role == "tester" {
-					input.PreviousCheck = "failed"
-					if result.Passed {
-						input.PreviousCheck = "passed"
-					}
-					break
-				}
+		}
+		if check := latestWorkspaceCheck(previous, len(previous.Config.Workflow)); check >= 0 {
+			result := previous.Results[check]
+			input.PreviousCheck = "failed"
+			if result.Passed {
+				input.PreviousCheck = "passed"
+			} else if result.CheckFailure == "unavailable" {
+				input.PreviousCheck = "unavailable"
 			}
 		}
 		if previous.Worktree != "" {
@@ -70,11 +70,21 @@ func classificationContext(ctx context.Context, project, objective string, previ
 
 func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models ModelOverride, objective, taskID, project string, previous *domain.Task, started time.Time) (kind string, complexity int, record *domain.Classification, err error) {
 	kind, complexity = localIntent(objective)
-	if previous != nil && kind == "text" {
-		switch strings.ToLower(strings.TrimSpace(objective)) {
-		case "продолжи", "продолжай", "continue", "resume":
-			if last := currentTurn(previous); last != nil && (last.Mode == domain.ExecutionDirect || last.Mode == domain.ExecutionDeep || last.Mode == domain.ExecutionNative) {
-				kind = "code_editing"
+	if previous != nil && kind == "text" && (continuationReply(objective) || retryReply(objective)) {
+		for i := len(previous.Turns) - 1; i >= 0; i-- {
+			turn := previous.Turns[i]
+			if turn.Mode == domain.ExecutionLocal {
+				break
+			}
+			if turn.Mode == domain.ExecutionDirect || turn.Mode == domain.ExecutionDeep || turn.Mode == domain.ExecutionNative {
+				state := turn.State
+				if i == len(previous.Turns)-1 {
+					state = previous.State
+				}
+				if continuationReply(objective) || state != "" && state != "completed" {
+					kind = "code_editing"
+				}
+				break
 			}
 		}
 	}
@@ -94,6 +104,13 @@ func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models Mode
 	baseline, _ := (classify.HeuristicClassifier{}).Classify(ctx, input)
 	record = &domain.Classification{Source: "heuristic", Profile: baseline}
 	applyProfile := func(profile domain.TaskProfile) {
+		if kind == "text" && profile.RequiresContext && !profile.RequiresEdit && !router.ExplicitReadOnly(objective) &&
+			(profile.Intent == domain.IntentTesting && (slices.Contains(profile.Capabilities, "command") || slices.Contains(profile.Capabilities, "verify")) ||
+				profile.Intent == domain.IntentOperations && slices.Contains(profile.Capabilities, "verify")) {
+			kind, complexity = localChecksKind, 1
+			record.Reason = "classified_project_verification"
+			return
+		}
 		if (kind == "text" || kind == repositorySearchKind) && profile.RequiresEdit && profile.RequiresContext && router.ProjectReference(objective) && !router.ExplicitReadOnly(objective) {
 			kind, complexity = "code_editing", 1
 			record.Reason = "classified_project_edit"

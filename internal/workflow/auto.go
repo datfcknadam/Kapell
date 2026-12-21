@@ -194,24 +194,42 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	now := time.Now()
 	priorExecution := ExecutionElapsed(t, now)
 	started := now
-	kind, score, record, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, project, t, started)
-	if err != nil {
-		return err
-	}
-	mode, _ := executionHint(objective, kind, score)
-	if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
-		mode = cfg.Execution
+	if domain.IsAstra(models.ChatGPT) || domain.IsAstra(models.Codex) {
+		return errors.New("automatic execution excludes Astra")
 	}
 	root, revision := t.Repo, t.Revision
-	if kind != domain.KindLargestFile && (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
-		root, revision, err = workspace.LocateProject(ctx, project)
+	var turn domain.Turn
+	var steps []domain.Step
+	var complexity int
+	var record *domain.Classification
+	verification := followUpVerification(t, request, cfg, models)
+	if verification.Role != "" {
+		turn = domain.Turn{Kind: localChecksKind, Mode: domain.ExecutionLocal, Reason: "continue project verification from the retained workspace"}
+		if verification.ProviderCheck() {
+			turn.Mode, turn.WriteModel = domain.ExecutionDirect, models.Codex
+		}
+		objective = "Run the relevant project verification on the retained workspace and report the observed results."
+		complexity, steps = 1, []domain.Step{verification}
+	} else {
+		kind, score, classification, err := e.classifyTurn(ctx, cfg, models, objective, t.ID, project, t, started)
 		if err != nil {
 			return err
 		}
-	}
-	turn, complexity, steps, err := adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, score)
-	if err != nil {
-		return err
+		record = classification
+		mode, _ := executionHint(objective, kind, score)
+		if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
+			mode = cfg.Execution
+		}
+		if kind != domain.KindLargestFile && (mode != domain.ExecutionFast || repositoryRead(kind)) && root == "" {
+			root, revision, err = workspace.LocateProject(ctx, project)
+			if err != nil {
+				return err
+			}
+		}
+		turn, complexity, steps, err = adaptiveTurn(ctx, root, revision, objective, cfg, models, kind, score)
+		if err != nil {
+			return err
+		}
 	}
 	cfg.Workflow = steps
 	if err := cfg.Validate(); err != nil {
@@ -237,7 +255,9 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	if root != "" {
 		t.RepoHint = root
 	}
-	if request != objective {
+	if verification.Role != "" {
+		e.log(t, "continued project verification from the retained workspace")
+	} else if request != objective {
 		e.log(t, "resumed project objective after clarification")
 	}
 	turn.Start = len(t.Config.Workflow)
@@ -267,7 +287,7 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 	t.Handoff.Objective = objective
 	t.State, t.Message = "pending", ""
 	t.FinishedAt, t.FinalFingerprint, t.ChangedFileCount = time.Time{}, "", nil
-	e.log(t, fmt.Sprintf("automatic workflow: %s, complexity %d", kind, complexity))
+	e.log(t, fmt.Sprintf("automatic workflow: %s, complexity %d", turn.Kind, complexity))
 	return nil
 }
 

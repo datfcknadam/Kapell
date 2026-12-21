@@ -245,3 +245,114 @@ func TestUnavailableProjectChecksRetryOnlyVerification(t *testing.T) {
 		})
 	}
 }
+
+func TestNaturalRetryFindsEarlierProjectVerification(t *testing.T) {
+	e, _ := setup(t)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "value.txt"), []byte("old\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "verify.sh"), []byte("#!/bin/sh\ngrep -qx ready value.txt\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writes, verifies, answers := 0, 0, 0
+	coder := checkEventProvider{testPlanProvider: testPlanProvider{caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true}}, runWithEvents: func(ctx context.Context, r domain.Request, emit func(domain.ProviderEvent)) (domain.Response, error) {
+		switch r.Role {
+		case "implementer":
+			writes++
+			if err := os.WriteFile(filepath.Join(r.Directory, "value.txt"), []byte("ready\n"), 0600); err != nil {
+				return domain.Response{}, err
+			}
+			emit(domain.ProviderEvent{Kind: "item.completed", Command: &domain.CommandResult{Command: "sh verify.sh", ExitCode: 1}})
+			return domain.Response{Text: `PROJECT_CHECKS: {"status":"unavailable","commands":["sh verify.sh"],"reason":"dependency cache unavailable"}`}, nil
+		case "tester":
+			verifies++
+			if !strings.Contains(r.Prompt, "Verify the existing implementation only") || verifies == 1 && (!strings.Contains(r.Prompt, "dependency cache unavailable") || !strings.Contains(r.Prompt, "sh verify.sh")) {
+				t.Fatalf("verification context missing: %s", r.Prompt)
+			}
+			if _, err := workspace.Check(ctx, r.Directory, []string{"sh", "verify.sh"}); err != nil {
+				return domain.Response{}, err
+			}
+			emit(domain.ProviderEvent{Kind: "item.completed", Command: &domain.CommandResult{Command: "sh verify.sh", ExitCode: 0}})
+			return domain.Response{Text: `PROJECT_CHECKS: {"status":"passed","commands":["sh verify.sh"],"reason":"fixture"}`}, nil
+		default:
+			t.Fatalf("unexpected write provider role %s", r.Role)
+			return domain.Response{}, nil
+		}
+	}}
+	plan := testPlanProvider{run: func(r domain.Request) (domain.Response, error) {
+		answers++
+		return domain.Response{Text: "The resolver uses system DNS."}, nil
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{"codex": coder, chatGPTPlan: plan}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+	task, err := e.NewAuto(t.Context(), source, "Update value.txt", cfg, ModelOverride{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, worktree := task.ID, task.Worktree
+	for _, prompt := range []string{"", "What is DNS?", "попробуй  ещё раз!", "try again", "проверь ещё раз"} {
+		task, err = e.Run(t.Context(), id, Options{FollowUp: prompt})
+		if err != nil || task.State != "completed" || task.Worktree != worktree {
+			t.Fatalf("%q: state=%s message=%s err=%v", prompt, task.State, task.Message, err)
+		}
+	}
+	if answers != 1 || writes != 1 || verifies != 3 || len(task.Turns) != 5 || task.Results[1].Passed || task.Results[1].ProjectChecks != "unavailable" || task.Results[currentTurn(&task).Start].ProjectChecks != "passed" {
+		t.Fatalf("wrong routing: writes=%d verifies=%d answers=%d turns=%+v results=%+v", writes, verifies, answers, task.Turns, task.Results)
+	}
+}
+
+func TestRetryDoesNotReuseCheckBeforeLaterWrite(t *testing.T) {
+	task := domain.Task{Config: domain.Config{Workflow: []domain.Step{{Role: "implementer"}, {Role: "tester"}, {Role: "analyst"}, {Role: "implementer"}}}, Results: map[int]domain.Result{1: {ProjectChecks: "unavailable"}}}
+	if latestWorkspaceCheck(&task, 3) != 1 {
+		t.Fatal("read-only discussion hid the project check")
+	}
+	task.Attempts = []domain.Attempt{{Step: 3, Status: "interrupted_write"}}
+	if latestWorkspaceCheck(&task, 4) != -1 {
+		t.Fatal("retry selected an obsolete check after a later write")
+	}
+}
+
+func TestExplicitVerificationUsesCommandCapableExecutor(t *testing.T) {
+	e, _ := setup(t)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "verify.sh"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	coder := checkEventProvider{testPlanProvider: testPlanProvider{caps: domain.Capabilities{Filesystem: true, Commands: true, Write: true}}, runWithEvents: func(ctx context.Context, r domain.Request, emit func(domain.ProviderEvent)) (domain.Response, error) {
+		calls++
+		if r.Role != "tester" || r.Directory == source || !strings.Contains(r.Prompt, "Verify the existing implementation only") {
+			t.Fatalf("incorrect verification request: %+v", r)
+		}
+		if _, err := workspace.Check(ctx, r.Directory, []string{"sh", "verify.sh"}); err != nil {
+			return domain.Response{}, err
+		}
+		emit(domain.ProviderEvent{Kind: "item.completed", Command: &domain.CommandResult{Command: "sh verify.sh", ExitCode: 0}})
+		return domain.Response{Text: `PROJECT_CHECKS: {"status":"passed","commands":["sh verify.sh"],"reason":"fixture"}`}, nil
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{"codex": coder}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "llm"}}}
+	task, err := e.NewAuto(t.Context(), source, "запусти тесты", cfg, ModelOverride{})
+	if err != nil || len(task.Config.Workflow) != 1 || !task.Config.Workflow[0].ProviderCheck() || task.Worktree == "" {
+		t.Fatalf("route=%+v err=%v", task.Config.Workflow, err)
+	}
+	task, err = e.Run(t.Context(), task.ID, Options{})
+	if err != nil || task.State != "completed" || calls != 1 || !task.Results[0].Passed || task.Results[0].Fingerprint == "" || task.Config.Workflow[0].VerificationFingerprint != task.Results[0].Fingerprint || task.ChangedFileCount == nil || *task.ChangedFileCount != 0 {
+		t.Fatalf("verification: state=%s calls=%d result=%+v err=%v", task.State, calls, task.Results[0], err)
+	}
+}
+
+func TestRetryOfUnstartedVerificationKeepsVerificationRole(t *testing.T) {
+	task := domain.Task{Automatic: true, Worktree: "/fixture", Config: domain.Config{AutoProjectChecks: true, Workflow: []domain.Step{
+		{Role: "tester", Provider: "codex", VerifyProject: true}, {Role: "analyst"},
+	}}, Turns: []domain.Turn{{Start: 0, Mode: domain.ExecutionDirect, Kind: localChecksKind, State: "waiting_for_budget"}, {Start: 1, Mode: domain.ExecutionFast}}}
+	step := followUpVerification(&task, "попробуй еще раз", task.Config, ModelOverride{})
+	if !step.ProviderCheck() || step.Writes() {
+		t.Fatalf("verification was changed into another operation: %+v", step)
+	}
+}

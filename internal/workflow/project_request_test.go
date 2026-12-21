@@ -98,3 +98,43 @@ func TestProjectClarificationRecoversLegacyTextConversation(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryInheritsUnfinishedActionAcrossTextQuestion(t *testing.T) {
+	e, _ := setup(t)
+	cfg := domain.Config{Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "off"}}}
+	task := domain.Task{State: "completed", Turns: []domain.Turn{
+		{Objective: "Update value.txt", Mode: domain.ExecutionDirect, State: "failed"},
+		{Objective: "What happened?", Mode: domain.ExecutionFast},
+	}}
+	kind, _, _, err := e.classifyTurn(t.Context(), cfg, ModelOverride{}, "попробуй еще раз", "", "", &task, time.Now())
+	if err != nil || kind != "code_editing" {
+		t.Fatalf("retry lost the unfinished action: %s %v", kind, err)
+	}
+	task.Turns[0].State = "completed"
+	kind, _, _, err = e.classifyTurn(t.Context(), cfg, ModelOverride{}, "try again", "", "", &task, time.Now())
+	if err != nil || kind != "text" {
+		t.Fatalf("retry expanded an unrelated text request: %s %v", kind, err)
+	}
+}
+
+func TestClassifierVerificationCapabilitySelectsExecutableRoute(t *testing.T) {
+	e, _ := setup(t)
+	source := t.TempDir()
+	plan := testPlanProvider{run: func(r domain.Request) (domain.Response, error) {
+		if r.Role != "classifier" {
+			t.Fatalf("unexpected provider role %s", r.Role)
+		}
+		return domain.Response{Text: `{"intent":"testing","complexity":"low","scope":"repository","requires_edit":false,"requires_context":true,"risk":"low","capabilities":["read","command","verify"]}`}, nil
+	}}
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{chatGPTPlan: plan}, nil
+	}
+	cfg := domain.Config{ContextBytes: 8192, Routing: domain.RoutingPolicy{Classifier: domain.ClassifierConfig{Mode: "llm"}}}
+	task, err := e.NewAuto(t.Context(), source, "Пора убедиться, что проект собирается", cfg, ModelOverride{})
+	if err != nil || len(task.Config.Workflow) != 1 || !task.Config.Workflow[0].ProviderCheck() || task.Worktree == "" {
+		t.Fatalf("route=%+v err=%v", task.Config.Workflow, err)
+	}
+	if currentTurn(&task).Classification.Reason != "classified_project_verification" {
+		t.Fatalf("classification=%+v", currentTurn(&task).Classification)
+	}
+}

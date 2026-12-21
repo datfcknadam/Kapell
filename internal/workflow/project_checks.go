@@ -131,6 +131,73 @@ func matchesProjectCommand(actual, reported string) bool {
 	return false
 }
 
+// Retain the latest check across read-only conversation turns. A later write
+// or dispatched verification supersedes it, even if the operation failed.
+func latestWorkspaceCheck(t *domain.Task, before int) int {
+	floor := 0
+	for i := len(t.Attempts) - 1; i >= 0; i-- {
+		a := t.Attempts[i]
+		if a.Step >= 0 && a.Step < min(before, len(t.Config.Workflow)) && a.Status != "not_started" && t.Config.Workflow[a.Step].NeedsWritableWorkspace() {
+			floor = a.Step
+			break
+		}
+	}
+	for i := min(before, len(t.Config.Workflow)) - 1; i >= floor; i-- {
+		result, ok := t.Results[i]
+		if !ok || result.Skipped {
+			continue
+		}
+		step := t.Config.Workflow[i]
+		if step.Role == "tester" {
+			for j := len(t.Turns) - 1; j >= 0; j-- {
+				if t.Turns[j].Start <= i {
+					if t.Turns[j].Kind == domain.KindLargestFile {
+						return -1
+					}
+					break
+				}
+			}
+			return i
+		}
+		if step.Writes() {
+			break
+		}
+	}
+	return -1
+}
+
+func projectVerificationStep(cfg domain.Config, models ModelOverride) domain.Step {
+	if len(cfg.Checks) > 0 {
+		return domain.Step{Role: "tester", Provider: "local"}
+	}
+	return domain.Step{Role: "tester", Provider: "codex", Model: models.Codex, VerifyProject: true}
+}
+
+func followUpVerification(t *domain.Task, request string, cfg domain.Config, models ModelOverride) domain.Step {
+	if t.Worktree == "" || models.PlanOnly || models.SinglePass || cfg.Execution == domain.ExecutionFast || cfg.Execution == domain.ExecutionNative || cfg.Execution == domain.ExecutionLocal && len(cfg.Checks) == 0 {
+		return domain.Step{}
+	}
+	previous := latestWorkspaceCheck(t, len(t.Config.Workflow))
+	retryCheck := previous >= 0 && !t.Results[previous].Passed
+	for i := len(t.Turns) - 1; i >= 0; i-- {
+		turn := t.Turns[i]
+		if turn.Mode == domain.ExecutionFast {
+			continue
+		}
+		if turn.Kind == localChecksKind && (i == len(t.Turns)-1 || turn.State != "" && turn.State != "completed") {
+			retryCheck = true
+		}
+		break
+	}
+	if !verificationReply(request) && !(retryReply(request) && retryCheck) {
+		return domain.Step{}
+	}
+	if len(cfg.Checks) == 0 && !automaticProjectChecks(t) {
+		return domain.Step{}
+	}
+	return projectVerificationStep(cfg, models)
+}
+
 // A task with unavailable automatic checks retains its completed implementation.
 // Only the latest unresolved tester may be retried; later work must be absent.
 func pendingProjectCheck(t *domain.Task) int {

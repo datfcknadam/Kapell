@@ -1046,7 +1046,7 @@ func checks(ctx context.Context, t *domain.Task, step domain.Step) (result domai
 	if automaticProjectChecks(t) {
 		project := projectCheckResult(t, after.Fingerprint)
 		r.Passed = r.Passed && project.Passed
-		r.WorkspaceVerified = r.WorkspaceVerified && project.WorkspaceVerified
+		r.WorkspaceVerified = r.WorkspaceVerified && (project.WorkspaceVerified || step.ProviderCheck() && step.VerificationFingerprint == after.Fingerprint)
 		r.ProjectChecks = project.ProjectChecks
 		r.Text = workspace.Limit(r.Text+project.Text, 16384)
 		if r.CheckFailure == "" || project.CheckFailure == "failed" {
@@ -1101,9 +1101,17 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	if err != nil {
 		return job, "", err
 	}
-	if step.ProviderCheck() && step.VerificationFingerprint != before {
-		t.Message = "Workspace changed since verification was queued; inspect retained changes."
-		return job, "waiting_for_user", nil
+	if step.ProviderCheck() {
+		if t.SelfHosting {
+			t.Message = "Self-hosting verification requires the existing reviewed self-validation workflow."
+			return job, "failed", nil
+		}
+		if before == "" || step.VerificationFingerprint != "" && step.VerificationFingerprint != before {
+			t.Message = "Workspace changed since verification was queued; inspect retained changes."
+			return job, "waiting_for_user", nil
+		}
+		step.VerificationFingerprint = before
+		t.Config.Workflow[i].VerificationFingerprint = before
 	}
 	used := map[string]bool{}
 	retry := 0
@@ -1724,13 +1732,16 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 		}
 	}
 	if step.ProviderCheck() {
+		if prior := latestWorkspaceCheck(t, i); prior >= 0 {
+			h.TestResults = append(h.TestResults, workspace.Limit("Earlier verification: "+t.Results[prior].Text, 1200))
+		}
 		for j := len(t.Attempts) - 1; j >= 0; j-- {
 			a := t.Attempts[j]
-			if a.Step < turnStart(t) {
-				break
-			}
-			if !t.Config.Workflow[a.Step].NeedsWritableWorkspace() {
+			if a.Step > i || !t.Config.Workflow[a.Step].NeedsWritableWorkspace() {
 				continue
+			}
+			if a.After != snap.Fingerprint && a.Before != snap.Fingerprint {
+				break
 			}
 			for _, command := range a.Commands {
 				if command.ExitCode != 0 {

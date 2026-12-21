@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"kapell/internal/domain"
@@ -22,12 +23,26 @@ func directoryReply(text string) (string, bool) {
 	return text, filepath.IsAbs(text) || strings.HasPrefix(text, "~/") || strings.HasPrefix(text, "./") || strings.HasPrefix(text, "../")
 }
 
+func normalizedReply(text string) string {
+	return strings.TrimRight(strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(text), "ё", "е")), " "), ".!?")
+}
+
 func continuationReply(text string) bool {
-	switch strings.ToLower(strings.TrimRight(strings.TrimSpace(text), ".!")) {
+	switch normalizedReply(text) {
 	case "продолжи", "продолжай", "продолжи работу", "дальше", "continue", "resume", "continue working":
 		return true
 	}
 	return false
+}
+
+// Short retry requests refer to a preceding operation, rather than describing
+// a new text response or a new modification.
+var retryCommand = regexp.MustCompile(`^(?:(?:пожалуйста|давай|please) )?(?:попробуй(?:те)?|повтори(?:те)?|retry|repeat|(?:попробуй(?:те)?|повтори(?:те)?|сделай(?:те)?|запусти(?:те)?|try|run|do|repeat) (?:еще раз|снова|заново|again|once more)|еще раз|снова|заново)(?:, пожалуйста)?$`)
+var verificationCommand = regexp.MustCompile(`^(?:(?:пожалуйста|давай|please) )?(?:(?:запусти(?:те)?|перезапусти(?:те)?|повтори(?:те)?|прогони(?:те)?|выполни(?:те)?|run|rerun|retry|repeat) (?:еще раз |снова |the |configured )?(?:проверк[аиу]|тест[ыа]?|сборк[ауи]|верификаци[юя]|checks?|tests?|build|verification)(?: (?:еще раз|снова|again|проекта|project))?|(?:проверь(?:те)?|check|verify) (?:еще раз|снова|again))$`)
+
+func retryReply(text string) bool { return retryCommand.MatchString(normalizedReply(text)) }
+func verificationReply(text string) bool {
+	return verificationCommand.MatchString(normalizedReply(text))
 }
 
 // Recover the last project objective when a text-only conversation asked for
@@ -41,7 +56,7 @@ func unexecutedProjectObjective(t *domain.Task) string {
 		if turn.Mode != domain.ExecutionFast {
 			return ""
 		}
-		if _, ok := directoryReply(turn.Objective); ok || continuationReply(turn.Objective) {
+		if _, ok := directoryReply(turn.Objective); ok || continuationReply(turn.Objective) || retryReply(turn.Objective) {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(turn.Objective)) {
@@ -84,7 +99,7 @@ func clarifyProjectRequest(ctx context.Context, t *domain.Task, objective string
 		root, err := resolveDirectoryReply(ctx, t.RepoHint, path)
 		return prior, root, err
 	}
-	if continuationReply(objective) {
+	if continuationReply(objective) || retryReply(objective) {
 		// An older text-only route may have accepted the path as chat text
 		// without binding the project. Honor that explicit directory now.
 		for i := len(t.Turns) - 1; i >= 0; i-- {

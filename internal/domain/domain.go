@@ -9,6 +9,7 @@ import (
 )
 
 type Step struct {
+	VerifyProject           bool   `yaml:"-" json:"verify_project,omitempty"`
 	VerificationFingerprint string `yaml:"-" json:"verification_fingerprint,omitempty"`
 	MaxOutputTokens         int    `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
 	Model                   string `yaml:"model,omitempty" json:"model,omitempty"`
@@ -23,7 +24,7 @@ type Step struct {
 func (s Step) Writes() bool { return s.Role == "implementer" || s.Role == "fixer" }
 
 func (s Step) ProviderCheck() bool {
-	return s.Role == "tester" && s.Provider == "codex" && s.VerificationFingerprint != ""
+	return s.Role == "tester" && s.Provider == "codex" && (s.VerifyProject || s.VerificationFingerprint != "")
 }
 
 func (s Step) NeedsWritableWorkspace() bool { return s.Writes() || s.ProviderCheck() }
