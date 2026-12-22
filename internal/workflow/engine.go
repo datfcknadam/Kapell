@@ -180,6 +180,9 @@ func (e Engine) Run(ctx context.Context, id string, opt Options) (result domain.
 		t.Config.ApprovalPolicy = settings.ApprovalPolicy
 		if opt.FollowUp != "" && t.Config.Execution == domain.ExecutionAgent {
 			t.Config.AgentModel, t.Config.AgentEffort = settings.AgentModel, settings.AgentEffort
+			t.Config.Routing.MaxAutomaticReasoningEffort = settings.Routing.MaxAutomaticReasoningEffort
+			t.Config.Routing.Classifier = settings.Routing.Classifier
+			t.Config.Routing.Policy = settings.Routing.Policy
 		}
 	}
 	if opt.Resources != nil {
@@ -1228,6 +1231,9 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 		remaining -= charge
 	}
 	kind := router.Kind(step.Role, t.Kind)
+	if t.Config.Execution == domain.ExecutionAgent && step.Writes() {
+		kind = domain.KindAgentRequest
+	}
 	if step.ProviderCheck() {
 		kind = "testing"
 	}
@@ -1388,8 +1394,16 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 	if step.ProviderCheck() {
 		routeComplexity = 1
 	}
-	if t.Automatic && step.Role == "fixer" && step.Model == "" && failedRole(t, i, "tester") {
-		routeComplexity = max(3, routeComplexity)
+	if t.Automatic && step.Role == "fixer" && failedRole(t, i, "tester") {
+		if t.Config.Execution == domain.ExecutionAgent {
+			if prior, ok := verifiedRepair(t, i, before); ok {
+				priorLevel := domain.AutomaticEffortLevel(prior.Effort) - domain.AutomaticEffortLevel("low") + 1
+				routeComplexity = max(routeComplexity, priorLevel)
+			}
+			routeComplexity = min(3, routeComplexity+1)
+		} else if step.Model == "" {
+			routeComplexity = max(3, routeComplexity)
+		}
 	}
 	exactEffort := ""
 	if t.Config.Execution == domain.ExecutionAgent && step.Provider == "codex" {
@@ -1400,11 +1414,10 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			return job, "waiting_for_budget", nil
 		}
 	}
-	routingRetry := retry
-	if t.Config.Execution == domain.ExecutionAgent && exactEffort == "" && agentStalledAttempts(t, i) >= 2 {
-		routingRetry = max(routingRetry, 1)
+	if t.Config.Execution == domain.ExecutionAgent && step.Writes() && exactEffort == "" {
+		routeComplexity = min(3, routeComplexity+agentStalledAttempts(t, i))
 	}
-	ranked := router.Select(candidates, policy, step.Model, kind, writable, step.Parallel != "", len(prompt), routeComplexity, routingRetry, exactEffort)
+	ranked := router.Select(candidates, policy, step.Model, kind, writable, step.Parallel != "", len(prompt), routeComplexity, retry, exactEffort)
 	if exactEffort != "" && len(ranked) == 0 && !limits && !budgetBlocked && !resourceFiltered {
 		t.Message = "Selected reasoning effort is unavailable in the model catalog: " + exactEffort
 		return job, "waiting_for_user", nil

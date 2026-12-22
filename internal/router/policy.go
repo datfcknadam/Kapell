@@ -81,12 +81,24 @@ func Select(items []Candidate, policy domain.RoutingPolicy, explicit, kind strin
 		}
 		filtered = append(filtered, c)
 	}
-	return Rank(filtered, kind, writing, parallel, contextBytes, complexity)
+	ranked := Rank(filtered, kind, writing, parallel, contextBytes, complexity)
+	if kind == domain.KindAgentRequest && explicit == "" {
+		slices.SortStableFunc(ranked, func(a, b Candidate) int {
+			return domain.AutomaticEffortLevel(b.Effort) - domain.AutomaticEffortLevel(a.Effort)
+		})
+	}
+	return ranked
 }
 
 func policyEffort(policy domain.RoutingPolicy, c Candidate, kind string, complexity, retry int) string {
 	want := "low"
 	switch kind {
+	case domain.KindAgentRequest:
+		if complexity >= 3 {
+			want = "high"
+		} else if complexity >= 2 {
+			want = "medium"
+		}
 	case "classification", "summarization", "text":
 	case "planning", "code_review", "research":
 		want = "medium"

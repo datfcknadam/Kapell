@@ -34,7 +34,7 @@ func (f settingField) choices() []string {
 		return []string{"", domain.GPT56Luna, domain.GPT6Luna, domain.GPT6Sol, domain.GPT62Sol}
 	case "agent_effort":
 		return []string{"", "none", "minimal", "low", "medium", "high"}
-	case "resources.max_effort":
+	case "resources.max_effort", "routing.max_automatic_reasoning_effort":
 		return []string{"", "none", "minimal", "low", "medium", "high"}
 	case "execution_mode":
 		return []string{string(domain.ExecutionAgent), string(domain.ExecutionAuto), string(domain.ExecutionLocal), string(domain.ExecutionFast), string(domain.ExecutionNative), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
@@ -130,7 +130,8 @@ func (m *conversation) openSettings(task bool) tea.Cmd {
 			{"workspace_mode", "Workspace", cfg.Workspace, "local project / isolated worktree", false},
 			{"execution_mode", "Execution mode", string(cfg.Execution), "agent (Codex) / auto / advanced modes", false},
 			{"agent_model", "Model", cfg.AgentModel, "blank: automatic selection from permitted catalog models", false},
-			{"agent_effort", "Reasoning effort", cfg.AgentEffort, "blank: automatic; exact effort must be supported by the model", false},
+			{"agent_effort", "Reasoning effort", cfg.AgentEffort, "blank: automatic by task difficulty; chosen value is fixed", false},
+			{"routing.max_automatic_reasoning_effort", "Automatic effort ceiling", cfg.Routing.MaxAutomaticReasoningEffort, "upper bound for automatic reasoning; blank allows high", false},
 			{"approval_policy", "Permissions", cfg.ApprovalPolicy, "on-request / always-allow / never", false},
 		}
 		form.fields = append(form.fields, resourceFields(cfg.Resources, false)...)

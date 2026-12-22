@@ -195,3 +195,36 @@ func TestSemanticToolMismatchHandsOffWithoutUserPhrase(t *testing.T) {
 		t.Fatalf("state=%s calls=%d/%d/%d result=%+v err=%v", task.State, classifications, answers, commands, task.Results, err)
 	}
 }
+
+func TestAgentDifficultyUsesSemanticProfileAndKeepsExecutor(t *testing.T) {
+	e, _ := setup(t)
+	cfg := semanticConfig()
+	cfg.Execution = domain.ExecutionAgent
+	calls := 0
+	profile := semanticAnswer(domain.ActionEdit, 0, domain.IntentFeature, domain.ScopeMultiModule, "read", "write")
+	e.registry = func(map[string]domain.ProviderConfig, string) (map[string]domain.Provider, error) {
+		return map[string]domain.Provider{chatGPTPlan: testPlanProvider{run: func(r domain.Request) (domain.Response, error) {
+			calls++
+			return domain.Response{Text: profile}, nil
+		}}}, nil
+	}
+	project := t.TempDir()
+	for _, tc := range []struct {
+		request           string
+		complexity, calls int
+	}{
+		{"git push origin main", 1, 0},
+		{"Implement the requested feature", 3, 1},
+	} {
+		task, err := e.NewAuto(t.Context(), project, tc.request, cfg, ModelOverride{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task.Complexity != tc.complexity || calls != tc.calls || task.Turns[0].Mode != domain.ExecutionDirect || task.Config.Workflow[0].Role != "implementer" || task.Config.Workflow[0].Provider != "codex" {
+			t.Fatalf("request %q: complexity=%d calls=%d workflow=%+v", tc.request, task.Complexity, calls, task.Config.Workflow)
+		}
+	}
+	if routineGitCommand("git push origin +main") || routineGitCommand("git push --force") {
+		t.Fatal("force push was considered a routine command")
+	}
+}

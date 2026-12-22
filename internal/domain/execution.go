@@ -5,7 +5,10 @@ import (
 	"slices"
 )
 
-const KindLargestFile = "largest_file"
+const (
+	KindLargestFile  = "largest_file"
+	KindAgentRequest = "agent_request"
+)
 
 type ExecutionMode string
 

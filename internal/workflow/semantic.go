@@ -12,7 +12,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-const generalAgentKind = "agent_request"
+const generalAgentKind = domain.KindAgentRequest
 
 // The project directory must be selected independently of the model. In an
 // unbound home/root conversation, uncertainty cannot trigger a project copy.
@@ -60,6 +60,9 @@ func actionForTurn(turn domain.Turn) domain.TaskAction {
 	case "text":
 		return domain.ActionAnswer
 	case generalAgentKind:
+		if turn.Classification != nil && turn.Classification.ResolvedAction != "" {
+			return turn.Classification.ResolvedAction
+		}
 		return domain.ActionUnknown
 	}
 	if turn.Mode == domain.ExecutionDirect || turn.Mode == domain.ExecutionDeep || turn.Mode == domain.ExecutionNative {
@@ -90,7 +93,13 @@ func semanticContext(project, objective string, previous *domain.Task, enabled b
 		op := classify.Operation{Turn: i + 1, Action: actionForTurn(turn), State: state, Objective: turn.Objective}
 		for step := end - 1; step >= turn.Start; step-- {
 			if r, ok := previous.Results[step]; ok && !r.Skipped && r.Text != "" {
-				op.Result = r.Text
+				if turn.Kind == generalAgentKind && !previous.Config.Workflow[step].Writes() {
+					continue
+				}
+				op.Result = DisplayText(r.Text)
+				if r.CompletionStatus != "" && r.CompletionStatus != "completed" {
+					op.Result = "Outstanding: " + r.CompletionDetail + "\n" + op.Result
+				}
 				break
 			}
 		}

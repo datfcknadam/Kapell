@@ -82,3 +82,26 @@ func TestProjectContinuationAndReadOnlyRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentEffortRouting(t *testing.T) {
+	caps := domain.Capabilities{Write: true, Filesystem: true, Commands: true}
+	var candidates []Candidate
+	for _, id := range []string{domain.GPT6Sol, domain.GPT62Sol} {
+		candidates = append(candidates, Candidate{Transport: "app-server", Caps: caps, Model: domain.Model{ID: id, Efforts: []string{"low", "medium", "high"}}})
+	}
+	policy := domain.RoutingPolicy{Policy: "balanced", MaxAutomaticReasoningEffort: "high"}
+	for _, tc := range []struct {
+		complexity    int
+		model, effort string
+	}{{1, domain.GPT6Sol, "low"}, {2, domain.GPT6Sol, "medium"}, {3, domain.GPT62Sol, "high"}} {
+		got := Select(candidates, policy, "", domain.KindAgentRequest, true, false, 0, tc.complexity, 0)
+		if len(got) == 0 || got[0].Model.ID != tc.model || got[0].Effort != tc.effort {
+			t.Fatalf("complexity=%d: %+v", tc.complexity, got)
+		}
+	}
+	policy.MaxAutomaticReasoningEffort = "medium"
+	got := Select(candidates, policy, "", domain.KindAgentRequest, true, false, 0, 3, 0)
+	if len(got) == 0 || got[0].Effort != "medium" {
+		t.Fatalf("automatic cap ignored: %+v", got)
+	}
+}

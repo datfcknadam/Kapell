@@ -366,6 +366,7 @@ func (m *conversation) content() string {
 			fmt.Fprintln(&b, safeText(turn.Reason))
 			if turn.Classification != nil {
 				fmt.Fprintf(&b, "Classification · %s · %s · %s\n", turn.Classification.Source, turn.Classification.Profile.Intent, turn.Classification.Reason)
+				fmt.Fprintf(&b, "Difficulty %s · scope %s · risk %s\n", turn.Classification.Profile.Complexity, turn.Classification.Profile.Scope, turn.Classification.Profile.Risk)
 				if turn.Classification.Profile.Action != "" {
 					fmt.Fprintf(&b, "Action · %s", turn.Classification.Profile.Action)
 					if target := turn.Classification.Profile.TargetTurn; target > 0 {
