@@ -346,7 +346,11 @@ func conversation(t *domain.Task, budget int) []domain.Exchange {
 			r, ok := t.Results[i]
 			role := t.Config.Workflow[i].Role
 			if ok && !r.Skipped && (role == "implementer" || role == "fixer" || role == "analyst" || role == "reviewer" || turn.Kind == domain.KindLargestFile && role == "tester") {
-				ex.Result = workspace.Limit(workspace.Clean(DisplayText(r.Text)), min(800, budget-len(ex.Request)-64))
+				text := DisplayText(r.Text)
+				if r.CompletionStatus != "" && r.CompletionStatus != "completed" {
+					text = "Outstanding work: " + r.CompletionDetail + "\n" + text
+				}
+				ex.Result = workspace.Limit(workspace.Clean(text), min(800, budget-len(ex.Request)-64))
 				break
 			}
 		}

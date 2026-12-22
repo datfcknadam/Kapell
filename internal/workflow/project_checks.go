@@ -21,7 +21,7 @@ func DisplayText(text string) string {
 	visible := lines[:0]
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "PROJECT_CHECKS:") || trimmed == semanticHandoffMarker || trimmed == "VERDICT: PASS" || trimmed == "VERDICT: FAIL" {
+		if strings.HasPrefix(trimmed, "PROJECT_CHECKS:") || strings.HasPrefix(trimmed, "TASK_STATUS:") || trimmed == semanticHandoffMarker || trimmed == "VERDICT: PASS" || trimmed == "VERDICT: FAIL" {
 			continue
 		}
 		visible = append(visible, line)

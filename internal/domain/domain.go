@@ -277,6 +277,8 @@ type Attempt struct {
 }
 
 type Result struct {
+	CompletionStatus  string         `json:"completion_status,omitempty"`
+	CompletionDetail  string         `json:"completion_detail,omitempty"`
 	ToolHandoff       bool           `json:"tool_handoff,omitempty"`
 	Normalization     *Normalization `json:"normalization,omitempty"`
 	CheckFailure      string         `json:"check_failure,omitempty"`

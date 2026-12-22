@@ -1400,7 +1400,11 @@ func (e Engine) plan(ctx context.Context, t *domain.Task, i int, registry map[st
 			return job, "waiting_for_budget", nil
 		}
 	}
-	ranked := router.Select(candidates, policy, step.Model, kind, writable, step.Parallel != "", len(prompt), routeComplexity, retry, exactEffort)
+	routingRetry := retry
+	if t.Config.Execution == domain.ExecutionAgent && exactEffort == "" && agentStalledAttempts(t, i) >= 2 {
+		routingRetry = max(routingRetry, 1)
+	}
+	ranked := router.Select(candidates, policy, step.Model, kind, writable, step.Parallel != "", len(prompt), routeComplexity, routingRetry, exactEffort)
 	if exactEffort != "" && len(ranked) == 0 && !limits && !budgetBlocked && !resourceFiltered {
 		t.Message = "Selected reasoning effort is unavailable in the model catalog: " + exactEffort
 		return job, "waiting_for_user", nil
@@ -1687,7 +1691,7 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 		}
 		a.After = snap.Fingerprint
 		turn := currentTurn(t)
-		allowUnchanged := step.Role == "implementer" && (t.Kind == generalAgentKind || turn != nil && isSemanticRoute(turn.Classification))
+		allowUnchanged := t.Config.Execution == domain.ExecutionAgent || step.Role == "implementer" && (t.Kind == generalAgentKind || turn != nil && isSemanticRoute(turn.Classification))
 		if snap.Fingerprint == a.Before && !allowUnchanged {
 			a.Status = "no_progress"
 			t.Message = "writing stage ended without worktree changes"
@@ -1731,6 +1735,11 @@ func (e Engine) record(ctx context.Context, t *domain.Task, u stageUpdate) (stri
 		}
 	}
 	complete(t, a.Step, response)
+	if t.Config.Execution == domain.ExecutionAgent && step.Writes() {
+		if state := e.recordAgentCompletion(t, a, response); state != "" {
+			return state, nil
+		}
+	}
 	e.log(t, fmt.Sprintf("%s finished, verdict=%t", step.Role, t.Results[a.Step].Passed))
 	return "", nil
 }
@@ -1755,6 +1764,15 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 	}
 	h := t.Handoff
 	h.Objective = workspace.Clean(h.Objective)
+	if t.Config.Execution == domain.ExecutionAgent && step.Writes() {
+		for j := i - 1; j >= turnStart(t); j-- {
+			r, ok := t.Results[j]
+			if ok && r.CompletionStatus != "" && r.CompletionStatus != "completed" {
+				h.Objective += "\nOutstanding work from the previous execution: " + r.CompletionDetail
+				break
+			}
+		}
+	}
 	h.Conversation = conversation(t, t.Config.ContextBytes/4)
 	h.Snippets = nil
 	toolInstruction := ""
@@ -1882,6 +1900,9 @@ func (e Engine) buildPrompt(ctx context.Context, t *domain.Task, i int) (string,
 		}
 		if automaticProjectChecks(t) {
 			prefix += projectChecksInstruction
+		}
+		if t.Config.Execution == domain.ExecutionAgent {
+			prefix += agentCompletionInstruction
 		}
 	}
 	budget := t.Config.ContextBytes

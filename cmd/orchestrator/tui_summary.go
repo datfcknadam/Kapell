@@ -129,7 +129,7 @@ func (m *conversation) completionSummary() string {
 	var b strings.Builder
 	fmt.Fprint(&b, style.Render(label))
 	if !t.ExecutionStarted.IsZero() {
-		fmt.Fprint(&b, m.theme.muted.Render(" · "+workflow.ExecutionElapsed(&t, time.Now()).Truncate(time.Second).String()))
+		fmt.Fprint(&b, m.theme.muted.Render(" · "+workflow.CurrentExecutionElapsed(&t, time.Now()).Truncate(time.Second).String()))
 	}
 	fmt.Fprintln(&b)
 	if t.Message != "" && t.Message != "workflow completed" {

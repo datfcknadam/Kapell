@@ -136,6 +136,12 @@ func (r *historyRenderer) attemptHeader(_ string, a domain.Attempt) {
 	switch a.Status {
 	case "succeeded":
 		status, style = "✓", t.success
+		switch r.m.task.Results[a.Step].CompletionStatus {
+		case "continue":
+			status, style = "●", t.accent
+		case "blocked":
+			status, style = "!", t.warning
+		}
 	case "running":
 		status, style = "●", t.accent
 	case "failed", "validation_failed", "no_progress":
@@ -145,6 +151,11 @@ func (r *historyRenderer) attemptHeader(_ string, a domain.Attempt) {
 	}
 	model, effort := attemptModel(a)
 	meta := []string{strings.TrimSpace(model + " " + effort)}
+	if completion := r.m.task.Results[a.Step].CompletionStatus; completion == "continue" {
+		meta = append(meta, "continuing")
+	} else if completion == "blocked" {
+		meta = append(meta, "blocked")
+	}
 	if a.Status != "succeeded" && a.Status != "running" {
 		meta = append(meta, strings.ReplaceAll(a.Status, "_", " "))
 	}
