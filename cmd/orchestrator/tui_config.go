@@ -27,11 +27,17 @@ type settingField struct {
 func (f settingField) choices() []string {
 	switch f.path {
 	case "approval_policy":
-		return []string{"on-request", "never"}
+		return []string{"on-request", "always-allow", "never"}
+	case "workspace_mode":
+		return []string{"local", "isolated"}
+	case "agent_model":
+		return []string{"", domain.GPT56Luna, domain.GPT6Luna, domain.GPT6Sol, domain.GPT62Sol}
+	case "agent_effort":
+		return []string{"", "none", "minimal", "low", "medium", "high"}
 	case "resources.max_effort":
 		return []string{"", "none", "minimal", "low", "medium", "high"}
 	case "execution_mode":
-		return []string{"", string(domain.ExecutionAuto), string(domain.ExecutionLocal), string(domain.ExecutionFast), string(domain.ExecutionNative), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
+		return []string{string(domain.ExecutionAgent), string(domain.ExecutionAuto), string(domain.ExecutionLocal), string(domain.ExecutionFast), string(domain.ExecutionNative), string(domain.ExecutionDirect), string(domain.ExecutionDeep)}
 	case "routing.native_first", "routing.adaptive", "routing.adaptive_shadow", "routing.adaptive_stages":
 		return []string{"true", "false"}
 	case "routing.policy":
@@ -119,9 +125,16 @@ func (m *conversation) openSettings(task bool) tea.Cmd {
 			form.error = err.Error()
 			return m.editConfigYAML(form.original)
 		}
-		form.fields = append(resourceFields(cfg.Resources, false),
-			settingField{"approval_policy", "Action approvals", cfg.ApprovalPolicy, "on-request in TUI (default) / never", false},
-			settingField{"execution_mode", "Execution mode", string(cfg.Execution), "auto / local / fast / native / direct / deep", false},
+		cfg = interactiveConfig(cfg)
+		form.fields = []settingField{
+			{"workspace_mode", "Workspace", cfg.Workspace, "local project / isolated worktree", false},
+			{"execution_mode", "Execution mode", string(cfg.Execution), "agent (Codex) / auto / advanced modes", false},
+			{"agent_model", "Model", cfg.AgentModel, "blank: automatic selection from permitted catalog models", false},
+			{"agent_effort", "Reasoning effort", cfg.AgentEffort, "blank: automatic; exact effort must be supported by the model", false},
+			{"approval_policy", "Permissions", cfg.ApprovalPolicy, "on-request / always-allow / never", false},
+		}
+		form.fields = append(form.fields, resourceFields(cfg.Resources, false)...)
+		form.fields = append(form.fields,
 			settingField{"routing.native_first", "Native-first", strconv.FormatBool(cfg.Routing.NativeFirst), "try native for eligible local edits", false},
 			settingField{"routing.policy", "Routing policy", cfg.Routing.Policy, "economy / balanced / quality", false},
 			settingField{"routing.adaptive", "Adaptive model selection", strconv.FormatBool(cfg.Routing.AdaptiveEnabled()), "use comparable verified outcome and usage history", false},
@@ -269,7 +282,7 @@ func (m *conversation) settingsContent() string {
 		return b.String()
 	}
 	if f.taskID == "" {
-		fmt.Fprintln(&b, m.theme.heading.Render("Settings · new conversations"))
+		fmt.Fprintln(&b, m.theme.heading.Render("Settings · model and permissions"))
 		fmt.Fprintln(&b, m.theme.muted.Render(safeText(m.policy)))
 	} else {
 		fmt.Fprintln(&b, m.theme.heading.Render("Settings · current conversation"))
@@ -374,7 +387,7 @@ func (f *settingsForm) encoded() ([]byte, error) {
 		return nil, err
 	}
 	for i, field := range f.fields {
-		if f.taskID == "" && field.value == f.initial[i] {
+		if f.taskID == "" && field.value == f.initial[i] && field.path != "workspace_mode" && field.path != "execution_mode" {
 			continue
 		}
 		if err := setSetting(&node, field); err != nil {
@@ -414,7 +427,9 @@ func (m *conversation) saveConfig(data []byte) {
 		f.error = err.Error()
 		return
 	}
+	cfg = interactiveConfig(cfg)
 	m.profile = profileLabel(cfg)
+	m.workspaceMode, m.permissionMode = cfg.Workspace, cfg.ApprovalPolicy
 	m.closePanel()
 	m.notice = "Settings saved"
 }

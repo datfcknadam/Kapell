@@ -265,7 +265,7 @@ func (e Engine) runNative(ctx context.Context, t *domain.Task, save func() error
 	var pause nativePause
 	if errors.As(err, &pause) {
 		t.Native.Diagnosis = pause.reason
-		if snap, snapErr := workspace.Changes(ctx, t.Worktree, t.Revision, true); snapErr == nil {
+		if snap, snapErr := workspace.Changes(ctx, t.Worktree, t.Revision, true, t.DirectoryBaseline); snapErr == nil {
 			t.Native.FailureDiff = snap.Diff
 		}
 		if pause.state == "waiting_for_user" {
@@ -301,7 +301,7 @@ func (e Engine) authorizeNative(ctx context.Context, t *domain.Task) error {
 		t.Config.Routing.Excluded(model) || !slices.Contains(t.Config.Routing.Preferred(), model) || domain.IsAstra(model) {
 		return errors.New("Codex handoff is outside task policy")
 	}
-	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 	if err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func (e Engine) authorizeNative(ctx context.Context, t *domain.Task) error {
 }
 
 func nativeHandoff(ctx context.Context, t *domain.Task) (string, string, error) {
-	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true)
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true, t.DirectoryBaseline)
 	if err != nil {
 		return "", "", err
 	}

@@ -52,13 +52,13 @@ func NormalizeGo(ctx context.Context, t *domain.Task, before workspace.Snapshot)
 		return record, nil
 	}
 	err = r.publish(ctx, edits, func() error {
-		current, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+		current, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 		if err == nil && current.Fingerprint != before.Fingerprint {
 			return errors.New("worktree changed before formatting")
 		}
 		return err
 	}, func() error {
-		after, err := workspace.Changes(ctx, t.Worktree, t.Revision, true)
+		after, err := workspace.Changes(ctx, t.Worktree, t.Revision, true, t.DirectoryBaseline)
 		if err == nil {
 			record.NormalizedDiff, record.Fingerprint = after.Diff, after.Fingerprint
 		}

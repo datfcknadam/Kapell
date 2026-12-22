@@ -49,11 +49,18 @@ func adaptiveTurn(ctx context.Context, repo, revision, objective string, cfg dom
 	}
 	turn := domain.Turn{Objective: objective, Kind: kind, Mode: hint, ReviewModel: models.ChatGPT, WriteModel: models.Codex}
 	if kind == domain.KindLargestFile {
-		if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto && cfg.Execution != domain.ExecutionLocal {
+		if cfg.Execution != "" && cfg.Execution != domain.ExecutionAgent && cfg.Execution != domain.ExecutionAuto && cfg.Execution != domain.ExecutionLocal {
 			return turn, 0, nil, fmt.Errorf("largest file search requires local mode")
 		}
 		turn.Reason = "local filesystem metadata search"
 		return turn, complexity, executionSteps(domain.ExecutionLocal, kind, false, models), nil
+	}
+	if cfg.Execution == domain.ExecutionAgent {
+		if models.Codex == "" {
+			models.Codex = cfg.AgentModel
+		}
+		turn.Mode, turn.WriteModel, turn.Reason = domain.ExecutionDirect, models.Codex, "project agent"
+		return turn, complexity, executionSteps(turn.Mode, generalAgentKind, false, models), nil
 	}
 	if cfg.Execution != "" && cfg.Execution != domain.ExecutionAuto {
 		turn.Mode, turn.Reason = cfg.Execution, "explicit execution mode"
@@ -357,7 +364,7 @@ func (e Engine) expandReview(ctx context.Context, t *domain.Task) (bool, error) 
 			}
 		}
 	}
-	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 	if err != nil {
 		return false, err
 	}

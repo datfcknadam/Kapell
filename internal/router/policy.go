@@ -50,7 +50,7 @@ func modelOrder(policy domain.RoutingPolicy, kind string, complexity int) []stri
 
 // Select applies policy before ranking. Subscription catalogs may contain a
 // provider default or new tiers, so only named allow-listed models are automatic.
-func Select(items []Candidate, policy domain.RoutingPolicy, explicit, kind string, writing, parallel bool, contextBytes, complexity, retry int) []Candidate {
+func Select(items []Candidate, policy domain.RoutingPolicy, explicit, kind string, writing, parallel bool, contextBytes, complexity, retry int, exactEffort ...string) []Candidate {
 	order := modelOrder(policy, kind, complexity)
 	filtered := make([]Candidate, 0, len(items))
 	for _, c := range items {
@@ -68,7 +68,14 @@ func Select(items []Candidate, policy domain.RoutingPolicy, explicit, kind strin
 		if subscription(c.Transport) {
 			c.policyOrder = slices.Index(order, id) + 1
 		}
-		c.Effort = policyEffort(policy, c, kind, complexity, retry)
+		if len(exactEffort) > 0 && exactEffort[0] != "" {
+			if !slices.Contains(c.Model.Efforts, exactEffort[0]) {
+				continue
+			}
+			c.Effort = exactEffort[0]
+		} else {
+			c.Effort = policyEffort(policy, c, kind, complexity, retry)
+		}
 		if subscription(c.Transport) && c.Effort == "" {
 			continue
 		}

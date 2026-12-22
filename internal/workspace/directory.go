@@ -284,9 +284,41 @@ func directoryDigest(root *os.Root, name string) (string, error) {
 	return fmt.Sprintf("%o:%x", info.Mode().Perm(), h.Sum(nil)), nil
 }
 
-func directoryChanges(ctx context.Context, dir string, sendDiff bool) (Snapshot, error) {
+func PrepareLocalBaseline(ctx context.Context, source, baseline string) error {
+	if baseline == "" {
+		return errors.New("missing directory baseline")
+	}
+	if rel, err := filepath.Rel(source, baseline); err != nil || filepath.IsLocal(rel) {
+		return errors.New("state directory must be outside a non-Git project")
+	}
+	if info, err := os.Lstat(baseline); err == nil {
+		if !info.IsDir() {
+			return errors.New("invalid directory baseline")
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(baseline), 0700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(baseline), ".local-baseline-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := copyDirectory(ctx, source, tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, baseline)
+}
+
+func directoryChanges(ctx context.Context, dir string, sendDiff bool, localBaseline ...string) (Snapshot, error) {
 	snap := Snapshot{Digests: map[string]string{}}
 	baseline := directoryBaseline(dir)
+	if len(localBaseline) > 0 && localBaseline[0] != "" {
+		baseline = localBaseline[0]
+	}
 	old, err := os.OpenRoot(baseline)
 	if err != nil {
 		return snap, err

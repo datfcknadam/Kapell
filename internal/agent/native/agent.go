@@ -38,7 +38,7 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 	}
 	stop := func(reason string) (string, string, error) {
 		state.Escalation = workspace.Limit(workspace.Clean(reason), 600)
-		if snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true); err == nil {
+		if snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true, t.DirectoryBaseline); err == nil {
 			state.FailureDiff = snap.Diff
 		}
 		return "waiting_for_user", state.Escalation, nil
@@ -53,7 +53,7 @@ func Run(ctx context.Context, t *domain.Task, hooks Loop) (string, string, error
 		return true
 	}
 	for ctx.Err() == nil {
-		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, state.Diagnosis != "" || len(state.Requests) > 0)
+		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, state.Diagnosis != "" || len(state.Requests) > 0, t.DirectoryBaseline)
 		if err != nil {
 			return "", "", err
 		}
@@ -262,7 +262,7 @@ func applyAction(ctx context.Context, t *domain.Task, cfg domain.NativeConfig, a
 
 	var base workspace.Snapshot
 	verify := func() error {
-		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 		if err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func applyAction(ctx context.Context, t *domain.Task, cfg domain.NativeConfig, a
 		if err := workspace.CheckDiff(ctx, t.Worktree, t.Revision); err != nil {
 			return err
 		}
-		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true)
+		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, true, t.DirectoryBaseline)
 		if err != nil {
 			return err
 		}

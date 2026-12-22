@@ -275,7 +275,14 @@ func runTask(cmd *cobra.Command, e workflow.Engine, id string, opts workflow.Opt
 	if len(t.Turns) > 0 {
 		start = t.Turns[len(t.Turns)-1].Start
 	}
-	if t.State == "completed" && !slices.ContainsFunc(t.Config.Workflow[start:], domain.Step.Writes) {
+	if t.State == "completed" && t.Config.Execution == domain.ExecutionAgent {
+		for i := len(t.Config.Workflow) - 1; i >= start; i-- {
+			if result, ok := t.Results[i]; ok && !result.Skipped && t.Config.Workflow[i].Writes() {
+				report["result"] = workflow.DisplayText(result.Text)
+				break
+			}
+		}
+	} else if t.State == "completed" && !slices.ContainsFunc(t.Config.Workflow[start:], domain.Step.Writes) {
 		for i := len(t.Config.Workflow) - 1; i >= start; i-- {
 			if result, ok := t.Results[i]; ok && !result.Skipped {
 				report["result"] = result.Text

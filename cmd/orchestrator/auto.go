@@ -22,6 +22,24 @@ func readAutoConfig(path string, explicit bool) (domain.Config, error) {
 	return cfg, err
 }
 
+func interactiveConfig(cfg domain.Config) domain.Config {
+	if cfg.Workspace == "" {
+		cfg.Workspace = "local"
+		if cfg.Execution == "" || cfg.Execution == domain.ExecutionAuto {
+			cfg.Execution = domain.ExecutionAgent
+		}
+	}
+	if cfg.Resources.MaxEffort == "" {
+		cfg.Resources.MaxEffort = "high"
+	}
+	return cfg
+}
+
+func readInteractiveConfig(path string, explicit bool) (domain.Config, error) {
+	cfg, err := readAutoConfig(path, explicit)
+	return interactiveConfig(cfg), err
+}
+
 func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo, follow, mode string
 	var prepare bool
@@ -71,7 +89,7 @@ func autoCommand(state stateCommand, policy func() string) *cobra.Command {
 		})}
 	c.Flags().BoolVar(&models.SinglePass, "single-pass", false, "one Native model response followed by local validation")
 	c.Flags().BoolVar(&prepare, "prepare", false, "save the plan without calling a provider")
-	c.Flags().StringVar(&mode, "mode", "", "execution mode: auto, local, fast, native, direct, deep")
+	c.Flags().StringVar(&mode, "mode", "", "execution mode: agent, auto, local, fast, native, direct, deep")
 	c.Flags().StringVar(&repo, "repo", ".", "target project directory")
 	c.Flags().StringVar(&follow, "continue", "", "append a turn to a completed automatic task")
 	c.Flags().StringVar(&models.ChatGPT, "chatgpt-model", "", "override the ChatGPT catalog model")

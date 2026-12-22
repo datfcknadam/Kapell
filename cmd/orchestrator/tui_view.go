@@ -18,8 +18,15 @@ func profileLabel(cfg domain.Config) string {
 	if mode == "" {
 		mode = "auto"
 	}
-	if cfg.Routing.Policy != "" {
-		return cfg.Routing.Policy + " · " + mode
+	if cfg.Execution == domain.ExecutionAgent {
+		model := cfg.AgentModel
+		if model == "" {
+			model = "Auto model"
+		}
+		if cfg.AgentEffort != "" {
+			model += " · " + cfg.AgentEffort
+		}
+		return model
 	}
 	return mode
 }
@@ -148,32 +155,34 @@ func (m *conversation) chrome(width int) []string {
 		left = ansi.Truncate(left, max(1, width-ansi.StringWidth(right)-2), "…")
 		return left + strings.Repeat(" ", max(1, width-ansi.StringWidth(left)-ansi.StringWidth(right))) + right
 	}
-	project := filepath.Base(m.project)
-	titleText := "Kapell"
-	sourceRevision := ""
-	for _, w := range m.workspaces {
-		if w.path == m.project {
-			titleText += " · " + w.label()
-			sourceRevision = w.revision
-			break
-		}
-	}
-	title := pair(t.heading.Render(line(titleText)), t.muted.Render(version))
-	connection := m.connection
-	if q, ok := m.quotas["codex"]; ok && len(q.Windows) > 0 && time.Since(q.ObservedAt) <= quotaTTL {
-		connection = "Codex connected"
-	}
 	profile := m.profile
-	if m.task.ID != "" && m.panel != "/config" && m.task.Config.Execution != "" {
-		profile = profileLabel(m.task.Config)
+	workspaceLabel := "Local project"
+	if m.workspaceMode == "isolated" {
+		workspaceLabel = "Isolated workspace"
 	}
-	if m.task.Revision != "" {
-		project += " · task " + shortRevision(m.task.Revision)
-		if sourceRevision != "" && sourceRevision != m.task.Revision {
-			project += " (pinned)"
+	permissionMode := m.permissionMode
+	if m.task.ID != "" {
+		if m.task.DirectWorkspace {
+			workspaceLabel = "Local project"
+		} else if m.task.Worktree != "" {
+			workspaceLabel = "Isolated workspace"
+		}
+		if a := m.currentAttempt(); a != nil {
+			model, effort := attemptModel(*a)
+			if model != "" {
+				profile = strings.TrimSpace(model + " " + effort)
+			}
+		}
+		if m.updates != nil {
+			permissionMode = m.task.Config.ApprovalPolicy
 		}
 	}
-	subtitle := pair(t.text.Render(line(project+" · "+profile)), t.muted.Render(line(connection)))
+	if permissionMode == "always-allow" {
+		workspaceLabel += " · Always allow"
+	}
+	project := filepath.Base(m.project)
+	title := pair(t.heading.Render(line("Kapell · "+project)), t.muted.Render(line(profile)))
+	subtitle := t.muted.Render(line(workspaceLabel + " · " + m.project))
 	divider := t.divider.Render(strings.Repeat("─", width))
 	activity, detail := m.liveActivity()
 	style := t.accent
@@ -200,17 +209,17 @@ func (m *conversation) chrome(width int) []string {
 	if m.notice != "" && m.updates != nil && !m.cancelling && m.notice != "Understanding request" {
 		detail = m.notice + " · " + detail
 	}
-	footer := "Enter send · Ctrl+A select all · Ctrl+U clear · Alt+Enter newline · / commands"
+	footer := "Enter send · Alt+Enter newline · / commands"
 	if m.historySearch {
 		footer = "Prompt history · Ctrl+R older · Enter send · Esc close"
 	}
 	if m.updates != nil {
-		footer = "Enter waits for current task · Ctrl+A all · Ctrl+U clear · Ctrl+C interrupt"
+		footer = "Ctrl+C interrupt · / commands"
 	}
 	if len(m.operationGroups) > 0 && m.panel == "" && !m.paletteOpen && !m.historySearch {
-		footer = "Enter send · Ctrl+G operations · Ctrl+A select all · / commands"
+		footer = "Enter send · Ctrl+G details · / commands"
 		if m.updates != nil {
-			footer = "Enter waits for current task · Ctrl+G operations · Ctrl+C interrupt"
+			footer = "Ctrl+C interrupt · Ctrl+G details"
 		}
 	}
 	if m.panel == "/recovery" {
@@ -254,13 +263,13 @@ func (m *conversation) chrome(width int) []string {
 		style = t.warning
 		footer = "↑↓ Choose · Enter confirm · Esc deny · PgUp/PgDn details"
 	}
-	resources := m.resourceBar(width)
-	resourceStyle := t.text
-	if strings.Contains(resources, " WARN") || strings.Contains(resources, " LOW") {
-		resourceStyle = t.warning
+	status := ""
+	if m.updates != nil || m.verifying || m.approval != nil {
+		status = style.Render(line(activity + " · " + detail))
+	} else if detail != "" && detail != "workflow completed" {
+		status = style.Render(line(detail))
 	}
-	return []string{title, subtitle, divider, divider, style.Bold(true).Render(line(activity)), t.muted.Render(line(detail)), divider,
-		t.muted.Render(line(footer)), divider, resourceStyle.Render(line(resources)), t.muted.Render(line(m.budgetBar() + " · " + m.tokenBar()))}
+	return []string{title, subtitle, divider, status, t.muted.Render(line(footer))}
 }
 
 func (m *conversation) View() string {
@@ -284,7 +293,7 @@ func (m *conversation) screen() string {
 	fixed := m.chrome(width)
 	rows := append([]string{}, fixed[:historyTop]...)
 	rows = append(rows, m.history.View())
-	rows = append(rows, fixed[3:7]...)
+	rows = append(rows, fixed[3:4]...)
 	if m.approval != nil {
 		rows = append(rows, m.approvalView(width))
 	} else if m.settings == nil {
@@ -303,7 +312,7 @@ func (m *conversation) screen() string {
 		rows = append(rows, view)
 	}
 	rows = append(rows, m.paletteLines(width)...)
-	rows = append(rows, fixed[7:]...)
+	rows = append(rows, fixed[4:]...)
 	return strings.Join(rows, "\n")
 }
 
@@ -435,14 +444,7 @@ func (m *conversation) liveActivity() (string, string) {
 	at := m.started
 	state, operation := "● Working", "Waiting for runtime"
 	if a := m.currentAttempt(); a != nil && a.Status == "running" {
-		if a.Step >= 0 && a.Step < len(m.task.Config.Workflow) {
-			state += " · " + roleLabel(m.task.Config.Workflow[a.Step].Role)
-		}
-		state += " · " + a.Provider
-		model, effort := attemptModel(*a)
-		if model != "" && m.width >= 100 {
-			state += " · " + strings.TrimSpace(model+" "+effort)
-		}
+
 		at = maxTime(at, maxTime(a.Started, a.LastProviderEvent))
 		operation = "Waiting for provider response"
 		if a.Activity != nil && a.Activity.Operation != "" && (a.ToolActive || a.Activity.Kind == "item.started") {
@@ -457,7 +459,7 @@ func (m *conversation) liveActivity() (string, string) {
 		}
 	} else if m.task.ID != "" && len(m.task.Events) > 0 {
 		at = maxTime(at, m.task.Events[len(m.task.Events)-1].At)
-		operation = safeText(m.task.Events[len(m.task.Events)-1].Message)
+		operation = "Preparing next step"
 	} else {
 		operation = "Preparing request"
 	}
@@ -472,36 +474,7 @@ func (m *conversation) liveActivity() (string, string) {
 	if m.cancelling {
 		operation = "Cancellation requested"
 	}
-	tools, reads, commands := 0, 0, 0
-	files := map[string]bool{}
-	for _, a := range m.task.Attempts {
-		tools += a.ToolCalls
-		for _, path := range a.RuntimeFiles {
-			files[path] = true
-		}
-	}
-	for _, event := range m.task.Events {
-		if strings.Contains(event.Message, "item.completed · Reading ") {
-			reads++
-		}
-		if strings.Contains(event.Message, "item.completed · Shell command") {
-			commands++
-		}
-	}
-	metrics := fmt.Sprintf("Elapsed %s · Last event %s ago", now.Sub(m.started).Truncate(time.Second), age.Truncate(time.Second))
-	if tools > 0 {
-		metrics += fmt.Sprintf(" · Tools %d", tools)
-	}
-	if len(files) > 0 {
-		metrics += fmt.Sprintf(" · Files reported %d", len(files))
-	}
-	if reads > 0 {
-		metrics += fmt.Sprintf(" · Reads %d", reads)
-	}
-	if commands > 0 {
-		metrics += fmt.Sprintf(" · Shell commands %d", commands)
-	}
-	return state + " · " + operation, metrics
+	return state + " · " + operation, now.Sub(m.started).Truncate(time.Second).String()
 }
 
 func maxTime(a, b time.Time) time.Time {

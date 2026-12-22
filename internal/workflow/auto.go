@@ -138,6 +138,9 @@ func autoPolicy(cfg domain.Config) (domain.Config, error) {
 	}
 	cfg.Providers = map[string]domain.ProviderConfig{"codex": codex, chatGPTPlan: plan}
 	cfg.AllowPaid, cfg.Budget = false, 0
+	if cfg.Workspace == "local" {
+		cfg.Routing.NativeFirst = false
+	}
 	cfg.AutoProjectChecks = len(cfg.Checks) == 0
 	return cfg, nil
 }
@@ -154,6 +157,9 @@ func autoSteps(objective string, models ModelOverride) (string, int, []domain.St
 func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string, models ModelOverride, checks *[][]string, classifier *domain.ClassifierConfig) error {
 	if !t.Automatic {
 		return errors.New("follow-up requests require an automatic conversation")
+	}
+	if t.DirectWorkspace && (models.SinglePass || models.Mode == domain.ExecutionNative) {
+		return errors.New("start a new isolated conversation for native execution")
 	}
 	if err := validObjective(objective, t.Config.ContextBytes); err != nil {
 		return err
@@ -212,6 +218,16 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		return errors.New("automatic execution excludes Astra")
 	}
 	root, revision := t.Repo, t.Revision
+	if t.DirectWorkspace && revision != workspace.DirectoryRevision {
+		var err error
+		root, revision, err = workspace.Locate(ctx, t.Worktree)
+		if err != nil {
+			return err
+		}
+		if root != t.Repo {
+			return errors.New("selected project root changed")
+		}
+	}
 	var turn domain.Turn
 	var steps []domain.Step
 	var complexity int
@@ -267,6 +283,9 @@ func (e Engine) appendTurn(ctx context.Context, t *domain.Task, objective string
 		}
 		t.SelfHosting = selfHosting
 		t.Repo, t.Revision, t.Worktree = root, revision, filepath.Join(e.Dir, "worktrees", t.ID)
+		e.bindWorkspace(t)
+	} else if t.DirectWorkspace {
+		t.Revision = revision
 	}
 	turn.Objective, turn.Classification = request, record
 	t.RepoHint = project
@@ -327,7 +346,7 @@ func conversation(t *domain.Task, budget int) []domain.Exchange {
 			r, ok := t.Results[i]
 			role := t.Config.Workflow[i].Role
 			if ok && !r.Skipped && (role == "implementer" || role == "fixer" || role == "analyst" || role == "reviewer" || turn.Kind == domain.KindLargestFile && role == "tester") {
-				ex.Result = workspace.Limit(workspace.Clean(r.Text), min(800, budget-len(ex.Request)-64))
+				ex.Result = workspace.Limit(workspace.Clean(DisplayText(r.Text)), min(800, budget-len(ex.Request)-64))
 				break
 			}
 		}

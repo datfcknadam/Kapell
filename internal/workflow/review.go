@@ -24,6 +24,9 @@ func (e Engine) Review(ctx context.Context, id, outcome, reviewedFingerprint str
 	if err != nil {
 		return err
 	}
+	if t.DirectWorkspace {
+		return errors.New("project changes are already in the working directory")
+	}
 	if !t.Terminal() || outcome == "accepted" && t.State != "completed" {
 		return errors.New("accept a completed task or reject a terminal task")
 	}
@@ -32,7 +35,7 @@ func (e Engine) Review(ctx context.Context, id, outcome, reviewedFingerprint str
 	}
 	fingerprint := ""
 	if outcome == "accepted" && t.Worktree != "" {
-		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+		snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 		if err != nil {
 			return err
 		}
@@ -63,10 +66,13 @@ func (e Engine) Undo(ctx context.Context, id, reviewedFingerprint string) error 
 	if err != nil {
 		return err
 	}
+	if t.DirectWorkspace {
+		return errors.New("undo is available only for isolated workspaces")
+	}
 	if !t.Terminal() || t.Worktree == "" {
 		return errors.New("undo requires a terminal task with a worktree")
 	}
-	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 	if err != nil {
 		return err
 	}
@@ -91,7 +97,7 @@ func (e Engine) Undo(ctx context.Context, id, reviewedFingerprint string) error 
 		return fmt.Errorf("new worktree at %s could not be verified clean: %v", restored, err)
 	}
 	// Recheck the archive immediately before updating the task's state.
-	archive, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	archive, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 	if err != nil || archive.Fingerprint != snap.Fingerprint {
 		return fmt.Errorf("original worktree changed during undo; clean worktree retained at %s", restored)
 	}

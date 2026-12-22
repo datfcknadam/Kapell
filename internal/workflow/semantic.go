@@ -270,8 +270,9 @@ func (e Engine) expandSemanticHandoff(ctx context.Context, t *domain.Task) (bool
 				return false, err
 			}
 			t.Repo, t.Revision, t.Worktree, t.SelfHosting = root, revision, filepath.Join(e.Dir, "worktrees", t.ID), self
+			e.bindWorkspace(t)
 		}
-		if err := workspace.Prepare(ctx, t.Repo, t.Revision, t.Worktree); err != nil {
+		if err := e.prepareWorkspace(ctx, t); err != nil {
 			return false, err
 		}
 		if t.SelfHosting {

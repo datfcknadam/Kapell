@@ -3,7 +3,7 @@ approval_policy: on-request
 resources:
   max_turns: 6
   max_repairs: 1
-  max_effort: medium
+  max_effort: high
   max_seconds: 900
 routing:
   policy: economy

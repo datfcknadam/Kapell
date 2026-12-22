@@ -27,7 +27,7 @@ import (
 	"kapell/internal/workspace"
 )
 
-var version = "R23.16-rc"
+var version = "R23.17-rc"
 
 func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 	var repo string
@@ -59,12 +59,13 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 				m.project = taskProject(m.task)
 			}
 			if len(args) == 0 {
+				cfg, _ := readInteractiveConfig(m.policy, m.explicit)
 				tasks, err := e.Store.List()
 				if err != nil {
 					return err
 				}
 				for _, task := range tasks {
-					if taskProject(task) == project {
+					if taskProject(task) == project && (cfg.Workspace != "local" || task.DirectWorkspace || task.SelfHosting) {
 						m.task = task
 						break
 					}
@@ -76,13 +77,11 @@ func tuiCommand(state stateCommand, policy func() string) *cobra.Command {
 				m.observeQuota(a.Provider, a.QuotaAfter)
 			}
 			m.loadDraft()
-			if cfg, err := readAutoConfig(m.policy, m.explicit); err == nil {
+			if cfg, err := readInteractiveConfig(m.policy, m.explicit); err == nil {
 				m.profile = profileLabel(cfg)
+				m.workspaceMode, m.permissionMode = cfg.Workspace, cfg.ApprovalPolicy
 			}
 			m.refreshWorkspaces()
-			if len(args) == 0 && !cmd.Flags().Changed("repo") && len(m.workspaces) > 1 {
-				m.openPanel("/workspace")
-			}
 			p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(cmd.InOrStdin()), tea.WithOutput(cmd.OutOrStdout()), tea.WithAltScreen(), tea.WithMouseCellMotion())
 			_, err = p.Run()
 			cancel()
@@ -189,6 +188,7 @@ type conversation struct {
 	ctx                                  context.Context
 	engine                               workflow.Engine
 	project, policy, connection, profile string
+	workspaceMode, permissionMode        string
 	theme                                conversationTheme
 	settings                             *settingsForm
 	approval                             *approvalCard
@@ -316,6 +316,9 @@ func (m *conversation) matches() []int {
 	}
 	var result []int
 	for i, c := range palette {
+		if m.task.DirectWorkspace && (c.name == "/accept" || c.name == "/reject" || c.name == "/undo") {
+			continue
+		}
 		if strings.HasPrefix(c.name, strings.ToLower(value)) {
 			result = append(result, i)
 		}
@@ -981,9 +984,9 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 	m.work.Go(func() {
 		saved := false
 		var err error
-		if task.ID == "" || (!resume && !task.Automatic) {
+		if task.ID == "" || (!resume && (!task.Automatic || task.DirectWorkspace && options.Models.Mode == domain.ExecutionNative)) {
 			var cfg domain.Config
-			cfg, err = readAutoConfig(policy, explicit)
+			cfg, err = readInteractiveConfig(policy, explicit)
 			if err == nil {
 				task, err = e.NewAuto(ctx, project, prompt, cfg, options.Models)
 			}
@@ -997,7 +1000,7 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 			prompt = ""
 		}
 		if err == nil && !resume && prompt != "" && task.Automatic && (task.Worktree == "" || task.Config.Routing.Classifier.Mode == "hybrid") {
-			cfg, configErr := readAutoConfig(policy, explicit)
+			cfg, configErr := readInteractiveConfig(policy, explicit)
 			if configErr == nil {
 				if task.Worktree == "" {
 					options.FollowUpChecks = &cfg.Checks
@@ -1010,6 +1013,9 @@ func (m *conversation) startWithOptions(prompt string, resume bool, options work
 			}
 		}
 		if err == nil {
+			if cfg, configErr := readInteractiveConfig(policy, explicit); configErr == nil {
+				options.AgentSettings = &cfg
+			}
 			if ctx.Err() == nil || (!task.Terminal() && errors.Is(context.Cause(ctx), workflow.ErrUserCancelled)) {
 				before := len(task.Turns)
 				options.FollowUp = prompt
@@ -1143,12 +1149,17 @@ func (m *conversation) command(name string) tea.Cmd {
 		m.details = "Reading changes…"
 		task, ctx := m.task, m.ctx
 		return func() tea.Msg {
-			snap, err := workspace.Changes(ctx, task.Worktree, task.Revision, true)
+			snap, err := workspace.Changes(ctx, task.Worktree, task.Revision, true, task.DirectoryBaseline)
 			if err != nil {
 				return diffResult{taskID: task.ID, text: friendly(err.Error()), turns: len(task.Turns)}
 			}
 			var details strings.Builder
-			fmt.Fprintf(&details, "Worktree: %s\nBase: %s\nFingerprint: %s\n", task.Worktree, task.Revision, snap.Fingerprint)
+			fmt.Fprintln(&details, safeText(task.Worktree))
+			if task.DirectWorkspace {
+				fmt.Fprintln(&details, "Working directory changes")
+			} else {
+				fmt.Fprintln(&details, "Isolated workspace changes")
+			}
 			for _, file := range snap.Files {
 				fmt.Fprintf(&details, "  %s\n", file)
 			}

@@ -13,7 +13,21 @@ import (
 
 const projectChecksPrefix = "PROJECT_CHECKS: "
 
-const projectChecksInstruction = `Discover and run relevant project verification using the project's own instructions, build files and existing test commands. Run checks in your sandbox after the final edits, sequentially, and make no further edits after those checks. Use the normal project check commands and existing dependency caches. Use TMPDIR only for disposable scratch data. Do not add offline flags or replace dependency caches unless the project or user explicitly requires that. If a necessary check is blocked by sandbox network or filesystem permissions, request specific command approval through your provider tools. If checking remains unavailable, report the reason and finish the implementation. Report their outcome in the last line as PROJECT_CHECKS: {"status":"passed","commands":["command exactly as executed"],"reason":"brief explanation"}. Use status "failed" for observed failing checks, "unavailable" if they cannot run, or "not_applicable" only when the change needs no executable verification. List actual check commands (not file inspection commands), including commands attempted when checks are unavailable. Never invent results. `
+const projectChecksInstruction = `Follow the user's verification instructions. Discover and run relevant project verification using the project's own instructions, build files and existing test commands when applicable. Run checks in your sandbox after the final edits, sequentially, and make no further edits after those checks. Use the normal project check commands and existing dependency caches. Use TMPDIR only for disposable scratch data. Do not add offline flags or replace dependency caches unless the project or user explicitly requires that. If a necessary check is blocked by sandbox network or filesystem permissions, request specific command approval through your provider tools. If checking remains unavailable, report the reason and finish the implementation. Report their outcome in the last line as PROJECT_CHECKS: {"status":"passed","commands":["command exactly as executed"],"reason":"brief explanation"}. Use status "failed" for observed failing checks, "unavailable" if they cannot run, or "not_applicable" when the change needs no executable verification or the user explicitly requests skipping it. List actual check commands (not file inspection commands), including commands attempted when checks are unavailable. Never invent results. `
+
+// DisplayText removes machine-readable protocol records from conversational text.
+func DisplayText(text string) string {
+	lines := strings.Split(text, "\n")
+	visible := lines[:0]
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "PROJECT_CHECKS:") || trimmed == semanticHandoffMarker || trimmed == "VERDICT: PASS" || trimmed == "VERDICT: FAIL" {
+			continue
+		}
+		visible = append(visible, line)
+	}
+	return strings.TrimRight(strings.Join(visible, "\n"), "\n")
+}
 
 type projectChecksReport struct {
 	Status   string   `json:"status"`
@@ -232,7 +246,7 @@ func (e Engine) prepareProjectCheckRetry(ctx context.Context, t *domain.Task) er
 		return nil
 	}
 	expected := t.Results[i].Fingerprint
-	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 	if err != nil {
 		return err
 	}

@@ -95,7 +95,7 @@ func (m *conversation) inspectSelectedWorkspace() {
 	defer cancel()
 	w := m.workspaces[m.workspaceChoice]
 	if w.revision == workspace.DirectoryRevision {
-		m.workspaceStatus = "Project without Git. New tasks use an isolated copy of the current directory."
+		m.workspaceStatus = "Project without Git."
 		return
 	}
 	out, err := workspace.Git(ctx, w.path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
@@ -103,9 +103,9 @@ func (m *conversation) inspectSelectedWorkspace() {
 	case err != nil:
 		m.workspaceStatus = "Working directory status unavailable."
 	case out != "":
-		m.workspaceStatus = "Uncommitted changes present. New tasks use committed HEAD."
+		m.workspaceStatus = "Uncommitted changes present."
 	default:
-		m.workspaceStatus = "Working directory clean. New tasks use committed HEAD."
+		m.workspaceStatus = "Working directory clean."
 	}
 }
 
@@ -122,8 +122,7 @@ func (m *conversation) workspaceContent() string {
 	fmt.Fprintln(&b, safeText(w.branch+" · "+w.revision))
 	fmt.Fprintln(&b, m.workspaceStatus)
 	if m.task.Worktree != "" {
-		fmt.Fprintln(&b, "Task base: "+safeText(m.task.Revision))
-		fmt.Fprintln(&b, "Task worktree: "+safeText(m.task.Worktree))
+		fmt.Fprintln(&b, "Active workspace: "+safeText(m.task.Worktree))
 		fmt.Fprintln(&b, "Use /new to start from the selected source.")
 	}
 	fmt.Fprintln(&b)

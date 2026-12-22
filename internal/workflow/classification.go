@@ -69,6 +69,12 @@ func classificationContext(ctx context.Context, project, objective string, previ
 }
 
 func (e Engine) classifyTurn(ctx context.Context, cfg domain.Config, models ModelOverride, objective, taskID, project string, previous *domain.Task, started time.Time) (kind string, complexity int, record *domain.Classification, err error) {
+	if cfg.Execution == domain.ExecutionAgent {
+		if kind, _ := localIntent(objective); kind == domain.KindLargestFile {
+			return kind, 1, nil, nil
+		}
+		return generalAgentKind, 1, nil, nil
+	}
 	if cfg.Routing.Classifier.Mode == "semantic" {
 		return e.classifySemanticTurn(ctx, cfg, models, objective, taskID, project, previous, started)
 	}

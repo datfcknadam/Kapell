@@ -42,7 +42,7 @@ func (m *conversation) refreshResources() tea.Cmd {
 	policy, explicit, history := m.policy, m.explicit, m.panel == "/usage"
 	return func() tea.Msg {
 		if len(config) == 0 {
-			cfg, _ := readAutoConfig(policy, explicit)
+			cfg, _ := readInteractiveConfig(policy, explicit)
 			config = cfg.Providers
 		}
 		registry, _ := providers.RegistryWithState(config, e.Dir)

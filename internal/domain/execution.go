@@ -10,6 +10,7 @@ const KindLargestFile = "largest_file"
 type ExecutionMode string
 
 const (
+	ExecutionAgent  ExecutionMode = "agent"
 	ExecutionAuto   ExecutionMode = "auto"
 	ExecutionLocal  ExecutionMode = "local"
 	ExecutionFast   ExecutionMode = "fast"
@@ -20,7 +21,7 @@ const (
 
 func (m ExecutionMode) Validate() error {
 	switch m {
-	case "", ExecutionAuto, ExecutionLocal, ExecutionFast, ExecutionNative, ExecutionDirect, ExecutionDeep:
+	case "", ExecutionAgent, ExecutionAuto, ExecutionLocal, ExecutionFast, ExecutionNative, ExecutionDirect, ExecutionDeep:
 		return nil
 	default:
 		return fmt.Errorf("unknown execution mode %q", m)

@@ -24,6 +24,10 @@ func (m *conversation) reviewResult(command string) tea.Cmd {
 		m.notice = "Open a terminal task to review its result."
 		return nil
 	}
+	if m.task.DirectWorkspace {
+		m.notice = "Changes are saved in the project directory. See /diff."
+		return nil
+	}
 	outcome, fingerprint := "rejected", ""
 	if command == "/accept" || command == "/undo" {
 		outcome = "accepted"
@@ -113,5 +117,5 @@ func taskDiff(cmd *cobra.Command, t domain.Task) (workspace.Snapshot, error) {
 	if t.Worktree == "" {
 		return workspace.Snapshot{}, fmt.Errorf("task has no worktree")
 	}
-	return workspace.Changes(cmd.Context(), t.Worktree, t.Revision, true)
+	return workspace.Changes(cmd.Context(), t.Worktree, t.Revision, true, t.DirectoryBaseline)
 }

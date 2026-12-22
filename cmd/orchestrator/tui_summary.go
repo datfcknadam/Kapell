@@ -23,7 +23,7 @@ type changeSummaryResult struct {
 
 func (m *conversation) loadChangeSummary() tea.Cmd {
 	task, ctx := m.task, m.ctx
-	if task.Worktree == "" || !task.Terminal() && !strings.HasPrefix(task.State, "waiting_for_") {
+	if task.DirectWorkspace || task.Worktree == "" || !task.Terminal() && !strings.HasPrefix(task.State, "waiting_for_") {
 		return nil
 	}
 	return func() tea.Msg {
@@ -40,7 +40,7 @@ func (m *conversation) loadChangeSummary() tea.Cmd {
 // Read visible worktree changes without staging files. Binary or unreadable
 // additions are excluded from line totals and explicitly marked.
 func worktreeSummary(ctx context.Context, t domain.Task) (string, error) {
-	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false)
+	snap, err := workspace.Changes(ctx, t.Worktree, t.Revision, false, t.DirectoryBaseline)
 	if err != nil {
 		return "", err
 	}
@@ -117,39 +117,38 @@ func (m *conversation) completionSummary() string {
 	switch t.State {
 	case "completed":
 		if t.VerificationUnavailable() {
-			style, label = m.theme.warning, "! Execution completed with unavailable checks"
+			style, label = m.theme.warning, "! Completed with unavailable checks"
 		}
 	case "failed":
 		style, label = m.theme.failure, "! Execution failed"
 	case "cancelled":
-		style, label = m.theme.warning, "! Execution cancelled"
+		style, label = m.theme.warning, "! Cancelled"
 	case "waiting_for_user", "waiting_for_budget", "waiting_for_quota":
 		style, label = m.theme.warning, "! Request incomplete"
 	}
 	var b strings.Builder
-	fmt.Fprintln(&b, style.Bold(true).Render(label))
+	fmt.Fprint(&b, style.Render(label))
+	if !t.ExecutionStarted.IsZero() {
+		fmt.Fprint(&b, m.theme.muted.Render(" · "+workflow.ExecutionElapsed(&t, time.Now()).Truncate(time.Second).String()))
+	}
+	fmt.Fprintln(&b)
 	if t.Message != "" && t.Message != "workflow completed" {
 		fmt.Fprintln(&b, safeText(friendly(t.Message)))
 	}
 	if t.Kind == domain.KindLargestFile {
-		fmt.Fprintln(&b, m.theme.muted.Render("Local filesystem search · 0 provider turns"))
-		return b.String()
+		return strings.TrimRight(b.String(), "\n")
 	}
-	fmt.Fprintln(&b, m.theme.heading.Render("Changes"))
-	if m.changeSummary != "" {
-		fmt.Fprintln(&b, "  "+m.changeSummary)
-	} else {
-		fmt.Fprintf(&b, "  %d changed files · lines N/A\n", len(t.Handoff.ChangedFiles))
-	}
-	fmt.Fprintln(&b, m.theme.heading.Render("Verification"))
-	undone := len(t.Decisions) > 0 && t.Decisions[len(t.Decisions)-1].Turn == len(t.Turns) && t.Decisions[len(t.Decisions)-1].Outcome == "undone"
-	// Use the latest recorded tester stage for this turn, even if a prior
-	// validation passed. A later write invalidates an earlier tester result.
 	start := 0
 	if len(t.Turns) > 0 {
 		start = t.Turns[len(t.Turns)-1].Start
 	}
-	verified := false
+	undone := len(t.Decisions) > 0 && t.Decisions[len(t.Decisions)-1].Turn == len(t.Turns) && t.Decisions[len(t.Decisions)-1].Outcome == "undone"
+	verified, changed := false, false
+	for _, a := range t.Attempts {
+		if a.Step >= start && a.After != "" && a.Before != a.After && a.Step < len(t.Config.Workflow) && t.Config.Workflow[a.Step].Writes() {
+			changed = true
+		}
+	}
 	for i := len(t.Config.Workflow) - 1; !undone && i >= max(0, start); i-- {
 		r, ok := t.Results[i]
 		if !ok || r.Skipped {
@@ -162,6 +161,10 @@ func (m *conversation) completionSummary() string {
 		if step.Role != "tester" {
 			continue
 		}
+		verified = true
+		if r.ProjectChecks == "not_applicable" {
+			break
+		}
 		label, style := "✓ Checks passed", m.theme.success
 		if !r.Passed {
 			if r.CheckFailure == "unavailable" {
@@ -170,53 +173,27 @@ func (m *conversation) completionSummary() string {
 				label, style = "! Checks failed", m.theme.failure
 			}
 		}
-		fmt.Fprintln(&b, "  "+style.Render(label)+" · /checks")
-		// The aggregate tester result covers every configured command and
-		// the workflow's git diff check. Failed results can contain partial
-		// output, so only expose the exact commands as passed on full success.
-		if r.Passed && len(t.Config.Checks) > 0 {
-			fmt.Fprintln(&b, "  ✓ git diff --check")
-			for _, args := range t.Config.Checks {
-				fmt.Fprintln(&b, "  ✓ "+safeText(strings.Join(args, " ")))
-			}
-		}
-		verified = true
+		fmt.Fprintln(&b, style.Render(label)+m.theme.muted.Render(" · /checks"))
 		break
 	}
 	if undone {
-		fmt.Fprintln(&b, "  Previous checks apply to the archived worktree")
-	} else if !verified {
-		fmt.Fprintln(&b, "  Checks not run for the final changes")
+		fmt.Fprintln(&b, "Changes archived")
+	} else if !verified && changed {
+		fmt.Fprintln(&b, m.theme.warning.Render("Checks not run for the final changes"))
 	}
-	if t.Worktree != "" {
-		for _, attempt := range t.Attempts {
-			if attempt.Status == "accepted" {
-				fmt.Fprintln(&b, "  Partial write accepted for validation")
-				break
-			}
+	if t.DirectWorkspace && changed {
+		fmt.Fprintln(&b, m.theme.muted.Render("Changes saved in project · /diff"))
+	} else if !t.DirectWorkspace && t.Worktree != "" {
+		if m.changeSummary != "" && changed {
+			fmt.Fprintln(&b, m.theme.muted.Render(m.changeSummary))
 		}
-		fmt.Fprintln(&b, "  Changes retained in task worktree · /diff")
+		fmt.Fprintln(&b, m.theme.muted.Render("Isolated workspace · /diff"))
 	}
-	if n := len(t.Decisions); n > 0 && t.Decisions[n-1].Turn == len(t.Turns) {
-		fmt.Fprintln(&b, "  Result "+safeText(t.Decisions[n-1].Outcome))
-		if undone {
-			fmt.Fprintln(&b, "  Archived worktree: "+safeText(t.Decisions[n-1].ArchivedWorktree))
-		}
-	} else if t.Worktree != "" && t.State == "completed" {
-		fmt.Fprintln(&b, "  Review changes with /diff · /accept · /reject · /undo")
+	if n := len(t.Decisions); n > 0 && t.Decisions[n-1].Turn == len(t.Turns) && !undone {
+		fmt.Fprintln(&b, m.theme.muted.Render("Result "+safeText(t.Decisions[n-1].Outcome)))
 	}
-	fmt.Fprintln(&b, m.theme.heading.Render("Resources"))
-	if !t.ExecutionStarted.IsZero() {
-		fmt.Fprintln(&b, "  Duration "+workflow.ExecutionElapsed(&t, time.Now()).Truncate(time.Second).String())
+	if t.State != "completed" && (!t.Terminal() || workflow.CanResumeProjectChecks(&t)) {
+		fmt.Fprintln(&b, m.theme.muted.Render("/resume to continue"))
 	}
-	fmt.Fprintln(&b, "  "+m.tokenBar())
-	if t.State != "completed" || t.VerificationUnavailable() {
-		message := "Send a message to continue"
-		if !t.Terminal() || workflow.CanResumeProjectChecks(&t) {
-			message += " · /resume to retry saved work"
-		}
-		fmt.Fprintln(&b, m.theme.muted.Render(message))
-	}
-	fmt.Fprintln(&b, m.theme.muted.Render("/diff · /checks · /usage · /new"))
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }

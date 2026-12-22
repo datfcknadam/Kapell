@@ -58,6 +58,9 @@ type ProviderConfig struct {
 }
 
 type Config struct {
+	Workspace         string                    `yaml:"workspace_mode,omitempty" json:"workspace_mode,omitempty"`
+	AgentModel        string                    `yaml:"agent_model,omitempty" json:"agent_model,omitempty"`
+	AgentEffort       string                    `yaml:"agent_effort,omitempty" json:"agent_effort,omitempty"`
 	Native            *NativeConfig             `yaml:"native,omitempty" json:"native,omitempty"`
 	ApprovalPolicy    string                    `yaml:"approval_policy,omitempty" json:"approval_policy,omitempty"`
 	Execution         ExecutionMode             `yaml:"execution_mode,omitempty" json:"execution_mode,omitempty"`
@@ -75,8 +78,17 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if c.ApprovalPolicy != "" && c.ApprovalPolicy != "never" && c.ApprovalPolicy != "on-request" {
-		return fmt.Errorf("approval_policy must be never or on-request")
+	if c.ApprovalPolicy != "" && c.ApprovalPolicy != "never" && c.ApprovalPolicy != "on-request" && c.ApprovalPolicy != "always-allow" {
+		return fmt.Errorf("approval_policy must be never, on-request or always-allow")
+	}
+	if c.Workspace != "" && c.Workspace != "local" && c.Workspace != "isolated" {
+		return fmt.Errorf("workspace_mode must be local or isolated")
+	}
+	if c.AgentModel != "" && (!NamedModel(c.AgentModel) || IsAstra(c.AgentModel)) {
+		return fmt.Errorf("agent_model must be a permitted named model")
+	}
+	if c.AgentEffort != "" && AutomaticEffortLevel(c.AgentEffort) < 0 {
+		return fmt.Errorf("invalid agent_effort %q", c.AgentEffort)
 	}
 	if c.Native != nil {
 		if err := c.Native.Validate(); err != nil {
@@ -301,36 +313,38 @@ type SelfTestRun struct {
 }
 
 type Task struct {
-	Native           *NativeState     `json:"native,omitempty"`
-	SelfTests        []SelfTestRun    `json:"self_tests,omitempty"`
-	SelfHosting      bool             `json:"self_hosting,omitempty"`
-	ChangedFileCount *int             `json:"changed_file_count,omitempty"`
-	FinalFingerprint string           `json:"final_fingerprint,omitempty"`
-	FinishedAt       time.Time        `json:"finished_at,omitzero"`
-	Decisions        []ReviewDecision `json:"decisions,omitempty"`
-	ExecutionStarted time.Time        `json:"execution_started_at,omitzero"`
-	BudgetStarted    time.Time        `json:"budget_started_at,omitzero"`
-	BudgetPaused     time.Time        `json:"budget_paused_at,omitzero"`
-	Escalations      []Escalation     `json:"escalations,omitempty"`
-	Automatic        bool             `json:"automatic,omitempty"`
-	RepoHint         string           `json:"repo_hint,omitempty"`
-	Turns            []Turn           `json:"turns,omitempty"`
-	ID               string           `json:"id"`
-	State            string           `json:"state"`
-	Repo             string           `json:"repo"`
-	Revision         string           `json:"revision"`
-	Worktree         string           `json:"worktree"`
-	Kind             string           `json:"kind"`
-	Complexity       int              `json:"complexity"`
-	Config           Config           `json:"config"`
-	Handoff          Handoff          `json:"handoff"`
-	Results          map[int]Result   `json:"results"`
-	Attempts         []Attempt        `json:"attempts"`
-	Events           []Event          `json:"events"`
-	PendingPrompt    string           `json:"pending_prompt,omitempty"`
-	PendingStep      int              `json:"pending_step,omitempty"`
-	Message          string           `json:"message,omitempty"`
-	Created          time.Time        `json:"created"`
+	DirectWorkspace   bool             `json:"direct_workspace,omitempty"`
+	DirectoryBaseline string           `json:"directory_baseline,omitempty"`
+	Native            *NativeState     `json:"native,omitempty"`
+	SelfTests         []SelfTestRun    `json:"self_tests,omitempty"`
+	SelfHosting       bool             `json:"self_hosting,omitempty"`
+	ChangedFileCount  *int             `json:"changed_file_count,omitempty"`
+	FinalFingerprint  string           `json:"final_fingerprint,omitempty"`
+	FinishedAt        time.Time        `json:"finished_at,omitzero"`
+	Decisions         []ReviewDecision `json:"decisions,omitempty"`
+	ExecutionStarted  time.Time        `json:"execution_started_at,omitzero"`
+	BudgetStarted     time.Time        `json:"budget_started_at,omitzero"`
+	BudgetPaused      time.Time        `json:"budget_paused_at,omitzero"`
+	Escalations       []Escalation     `json:"escalations,omitempty"`
+	Automatic         bool             `json:"automatic,omitempty"`
+	RepoHint          string           `json:"repo_hint,omitempty"`
+	Turns             []Turn           `json:"turns,omitempty"`
+	ID                string           `json:"id"`
+	State             string           `json:"state"`
+	Repo              string           `json:"repo"`
+	Revision          string           `json:"revision"`
+	Worktree          string           `json:"worktree"`
+	Kind              string           `json:"kind"`
+	Complexity        int              `json:"complexity"`
+	Config            Config           `json:"config"`
+	Handoff           Handoff          `json:"handoff"`
+	Results           map[int]Result   `json:"results"`
+	Attempts          []Attempt        `json:"attempts"`
+	Events            []Event          `json:"events"`
+	PendingPrompt     string           `json:"pending_prompt,omitempty"`
+	PendingStep       int              `json:"pending_step,omitempty"`
+	Message           string           `json:"message,omitempty"`
+	Created           time.Time        `json:"created"`
 }
 
 func (t Task) Terminal() bool {

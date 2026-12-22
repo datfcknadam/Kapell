@@ -183,9 +183,9 @@ func RuntimeTempPath(name string) bool {
 	return strings.HasPrefix(first, RuntimeTempPrefix)
 }
 
-func Changes(ctx context.Context, dir, revision string, sendDiff bool) (Snapshot, error) {
+func Changes(ctx context.Context, dir, revision string, sendDiff bool, baseline ...string) (Snapshot, error) {
 	if revision == DirectoryRevision {
-		return directoryChanges(ctx, dir, sendDiff)
+		return directoryChanges(ctx, dir, sendDiff, baseline...)
 	}
 	snap := Snapshot{Digests: map[string]string{}}
 	changed, err := Git(ctx, dir, "diff", "--name-only", "--no-renames", "-z", revision, "--")

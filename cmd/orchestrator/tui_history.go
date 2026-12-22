@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"kapell/internal/domain"
+	"kapell/internal/workflow"
 )
 
 const historyMaxWidth = 120
@@ -42,10 +43,10 @@ func (r *historyRenderer) write(text, prefix string) {
 }
 
 func (r *historyRenderer) line(text string) { r.write(text, "") }
-func (r *historyRenderer) body(text string) { r.write(text, "│ ") }
+func (r *historyRenderer) body(text string) { r.write(text, "  ") }
 
 func (r *historyRenderer) operation(text string) {
-	r.write(r.m.theme.muted.Render("↳ "+text), "│   ")
+	r.write(r.m.theme.muted.Render("↳ "+text), "    ")
 }
 
 func (m *conversation) conversationContent() string {
@@ -90,13 +91,12 @@ func (m *conversation) conversationContent() string {
 	}
 	if m.stream != "" && !r.streamShown {
 		r.line(m.theme.heading.Render("● Kapell") + m.theme.muted.Render(" · Responding"))
-		r.body(m.markdown(m.stream))
+		r.body(m.markdown(workflow.DisplayText(m.stream)))
 		r.line("")
 	}
 	if t.Terminal() || m.updates == nil && strings.HasPrefix(t.State, "waiting_for_") {
 		r.line(m.completionSummary())
 	} else {
-		r.line(m.theme.muted.Render(routeSummary(t)))
 		if t.Message != "" {
 			r.line(m.theme.warning.Render(friendly(t.Message)))
 		}
@@ -130,7 +130,7 @@ func attemptModel(a domain.Attempt) (string, string) {
 	return model, effort
 }
 
-func (r *historyRenderer) attemptHeader(role string, a domain.Attempt) {
+func (r *historyRenderer) attemptHeader(_ string, a domain.Attempt) {
 	t := r.m.theme
 	status, style := "○", t.muted
 	switch a.Status {
@@ -144,18 +144,12 @@ func (r *historyRenderer) attemptHeader(role string, a domain.Attempt) {
 		status, style = "!", t.warning
 	}
 	model, effort := attemptModel(a)
-	meta := []string{a.Provider, model, effort}
+	meta := []string{strings.TrimSpace(model + " " + effort)}
 	if a.Status != "succeeded" && a.Status != "running" {
 		meta = append(meta, strings.ReplaceAll(a.Status, "_", " "))
 	}
-	if a.DurationMS > 0 && a.Status != "running" {
-		duration := time.Duration(a.DurationMS) * time.Millisecond
-		if duration >= time.Second {
-			duration = duration.Truncate(time.Second)
-		}
-		meta = append(meta, duration.String())
-	}
-	header := style.Render(status) + " " + t.heading.Render(safeText(roleLabel(role)))
+
+	header := style.Render(status) + " " + t.heading.Render(safeText("Kapell"))
 	for _, part := range meta {
 		if part != "" {
 			header += t.muted.Render(" · " + safeText(part))
@@ -205,18 +199,18 @@ func (r *historyRenderer) operations(id operationGroupID, operations []string) {
 	if len(operations) == 0 {
 		return
 	}
-	if len(operations) == 1 && !strings.Contains(operations[0], "\n") && ansi.StringWidth(operations[0]) <= 100 {
+	if len(operations) == 1 && !strings.HasPrefix(operations[0], "Shell command") && !strings.Contains(operations[0], "\n") && ansi.StringWidth(operations[0]) <= 100 {
 		r.operation(operations[0])
 		return
 	}
 	m := r.m
 	row := len(r.rows)
-	arrow, prefix, style := "▸", "│   ", m.theme.muted
+	arrow, prefix, style := "▸", "    ", m.theme.muted
 	if m.expandedGroups[id] {
 		arrow = "▾"
 	}
 	if m.focusedGroup != nil && *m.focusedGroup == id {
-		prefix, style = "│ › ", m.theme.heading
+		prefix, style = "  › ", m.theme.heading
 	}
 	r.write(style.Render(arrow+" "+operationSummary(operations)), prefix)
 	if m.expandedGroups[id] {
@@ -248,20 +242,8 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 		return
 	}
 	if stage.Role == "tester" && !stage.ProviderCheck() {
-		if hasResult && !result.Skipped {
-			label := m.theme.success.Render("✓ Tester")
-			detail := "Local checks passed"
-			if !result.Passed {
-				label = m.theme.failure.Render("! Tester")
-				if result.CheckFailure == "unavailable" {
-					detail = "Project checks unavailable"
-				} else {
-					detail = "Local checks failed"
-				}
-			}
-			r.line(label + m.theme.muted.Render(" · local"))
-			r.body(detail + m.theme.muted.Render(" · /checks for details"))
-			r.line("")
+		if hasResult && !result.Skipped && !result.Passed && result.CheckFailure != "unavailable" {
+			r.line(m.theme.warning.Render("! Checks failed · /checks"))
 		}
 		return
 	}
@@ -283,6 +265,9 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 				continue
 			}
 			if action, ok := strings.CutPrefix(event.Message, a.Provider+" approval requested · "); ok {
+				if t.Config.ApprovalPolicy == "always-allow" {
+					continue
+				}
 				flush()
 				r.body(m.theme.warning.Render("! Permission requested · " + safeText(action)))
 				if m.approval == nil || eventIndex != len(t.Events)-1 {
@@ -291,6 +276,9 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 				continue
 			}
 			if decision, ok := strings.CutPrefix(event.Message, a.Provider+" approval decision · "); ok {
+				if t.Config.ApprovalPolicy == "always-allow" {
+					continue
+				}
 				flush()
 				r.body(m.theme.muted.Render("Permission decision · " + safeText(decision)))
 				continue
@@ -306,7 +294,7 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 			}
 			if event.Text != "" {
 				flush()
-				r.body(m.markdown(event.Text))
+				r.body(m.markdown(workflow.DisplayText(event.Text)))
 				r.body("")
 				if strings.TrimSpace(event.Text) == strings.TrimSpace(result.Text) {
 					resultShown = true
@@ -354,7 +342,7 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 			r.body(m.theme.accent.Render("… " + safeText(operation)))
 		}
 		if a.Status == "running" && &t.Attempts[i] == m.currentAttempt() && m.stream != "" {
-			r.body(m.markdown(m.stream))
+			r.body(m.markdown(workflow.DisplayText(m.stream)))
 			r.streamShown = true
 		}
 		if a.Failure != "" {
@@ -376,7 +364,7 @@ func (r *historyRenderer) writeStage(t domain.Task, step int, turn domain.Turn) 
 			}
 			r.line(header)
 		}
-		r.body(m.markdown(result.Text))
+		r.body(m.markdown(workflow.DisplayText(result.Text)))
 		r.line("")
 	}
 }
